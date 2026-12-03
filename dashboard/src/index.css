@@ -49,3 +49,28 @@ input, select, textarea {
 .sidebar-scroll::-webkit-scrollbar-track {
   background-color: transparent;
 }
+
+/* --- Code editor (components/ui.tsx) --- */
+
+/* Textarea editor transparan di atas lapisan highlight gelap: scrollbar-nya
+   harus gelap juga (color-scheme light bawaan membuat scrollbar terang
+   yang merusak tampilan code block gelap). */
+[data-code-editor] textarea {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: #52525b transparent;
+}
+[data-code-editor] textarea::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+[data-code-editor] textarea::-webkit-scrollbar-thumb {
+  background-color: #52525b;
+  border-radius: 9999px;
+}
+[data-code-editor] textarea::-webkit-scrollbar-track {
+  background-color: transparent;
+}
+[data-code-editor] textarea::-webkit-scrollbar-corner {
+  background-color: transparent;
+}

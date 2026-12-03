@@ -1,11 +1,19 @@
 #!/usr/bin/env node
 /**
- * Regresi otomatis CodeEditor (Tim ForgeBase Konsol, ronde 4).
+ * Regresi otomatis CodeEditor (Tim Console Polish, ronde 5).
  *
- * Desain baru: textarea BIASA yang terlihat (mode Edit) + pratinjau
- * highlight read-only terpisah (mode Highlight). TIDAK ADA lagi textarea
- * transparan di atas <pre> — jadi tidak ada lagi transform <pre> / auto
- * "Teks biasa" yang diuji ronde 3.
+ * Desain baru: LIVE HIGHLIGHT — textarea TRANSPARAN ditumpuk di atas
+ * lapisan highlight (<div> + highlightLine, pola yang sama dengan
+ * CodeBlock). Yang terlihat pengguna SELALU teks berwarna: highlight
+ * ikut berubah tiap keystroke, tanpa toggle Highlight/Edit lagi.
+ * (Desain lama ronde 4: textarea polos yang terlihat + pratinjau
+ * highlight terpisah lewat toggle — dari sudut pandang pengguna itu
+ * tetap "kotak polos" saat mengetik, makanya diubah.)
+ *
+ * Pengaman terhadap crash ronde 4 ("Failed to execute 'removeChild'"):
+ * highlightLine memberi SEMUA anak key ber-prefix tipe (t…/s…), tiap
+ * baris di-memo (HighlightLineView), scroll handler HANYA menulis
+ * style.transform (tidak pernah setState), translate="no"/notranslate.
  *
  * Menjalankan Vite dev server (port acak, BUKAN :3000) + Chrome headless
  * via CDP, lalu mengetik nyata per-keystroke (Input.dispatchKeyEvent) di
@@ -14,22 +22,25 @@
  * Skenario probe (mobile): mengetik "select" huruf demi huruf (jalur
  * "1 huruf" yang dilaporkan user) + bentuk tabrakan key lama "  SELECT"
  * lalu hapus/tambah 2 spasi di awal baris — bentuk yang dulu membuat
- * rekonsiliasi React kehilangan node di dalam <pre> (removeChild).
- * Dicek sesudah SETIAP huruf: nilai benar, teks tetap terang, dan
- * TIDAK ADA kartu ErrorBoundary.
+ * rekonsiliasi React kehilangan node di dalam lapisan highlight
+ * (removeChild). Dicek sesudah SETIAP huruf: nilai benar, highlight
+ * hidup (span berwarna ada), dan TIDAK ADA kartu ErrorBoundary.
  *
  * Assert per skenario utama:
  *  - nilai textarea == teks yang diketik (keystroke benar-benar masuk)
  *  - 10+ baris, scrollTop > 0 (konten meluber, editor harus scroll)
  *  - scrollTop <= scrollHeight - clientHeight (terbatas, tidak lari)
  *  - scrollLeft <= scrollWidth - clientWidth (idem, horizontal)
- *  - teks textarea TETAP TERANG (warna computed terang, bukan transparan)
- *  - gutter sejajar textarea (selisih rect atas nomor pertama <= 1px)
- *  - transform gutter == -scrollTop
+ *  - textarea TRANSPARAN sesuai desain (color alpha 0) — yang terlihat
+ *    adalah lapisan highlight di bawahnya, bukan teks textarea
+ *  - lapisan highlight berisi span highlight BERWARNA (keyword SQL
+ *    violet, string emerald, angka amber) — bukan teks polos
+ *  - baris pertama highlight sejajar textarea (selisih rect atas <= 1.5px)
+ *  - transform lapisan highlight == (-scrollLeft, -scrollTop)
+ *  - transform gutter == -scrollTop, gutter sejajar textarea (<=1px)
+ *  - caret terlihat, TIDAK ADA tombol toggle Highlight/Edit lagi
  *  - burst 20x event scroll sintetis tidak mengubah nilai / memicu crash
  *    (handler scroll tidak boleh setState)
- *  - toggle Highlight: pratinjau <pre> muncul berisi span highlight;
- *    kembali ke Edit: nilai utuh, teks tetap terang
  *  - tanpa kartu ErrorBoundary dan tanpa exception halaman / console error
  *  - font 16px di mobile (ambang auto-zoom iOS), 12px di desktop
  *
@@ -284,24 +295,46 @@ async function typeScript(cdp) {
 }
 
 // --- Pengukuran di halaman ---------------------------------------------------
+// Struktur CodeEditor ronde 5 (lihat src/components/ui.tsx):
+//   root[data-code-editor] > header + div.flex
+//   div.flex > gutter[aria-hidden] + div.relative (area kode)
+//   div.relative > div[aria-hidden] (lapisan highlight, pointer-events-none)
+//                   > div (transform, ref highlightRef)
+//                   > div (baris-baris highlight, span berwarna)
+//                 + textarea#regression-editor (transparan, di atas)
 const MEASURE_FN = `(() => {
   const ta = document.querySelector('#regression-editor');
   if (!ta) return { error: 'textarea #regression-editor tidak ditemukan' };
-  const wrap = ta.parentElement; // div relative penampung textarea
-  const row = wrap.parentElement; // flex row: gutter + area editor
+  const root = ta.closest('[data-code-editor]');
+  if (!root) return { error: 'root [data-code-editor] tidak ditemukan' };
+  const codeArea = ta.parentElement; // div.relative penampung highlight + textarea
+  const hlWrap = codeArea.querySelector('[aria-hidden]'); // lapisan highlight
+  if (!hlWrap) return { error: 'lapisan highlight tidak ditemukan' };
+  const hlInner = hlWrap.firstElementChild; // div ber-transform
+  const hlLines = hlInner ? hlInner.firstElementChild : null;
+  if (!hlLines) return { error: 'div baris highlight tidak ditemukan' };
+  const spans = hlLines.querySelectorAll('span');
+  let coloredSpans = 0;
+  spans.forEach((s) => {
+    if (/text-(violet|emerald|amber|sky|orange)-300/.test(s.className)) coloredSpans++;
+  });
+  const row = codeArea.parentElement; // flex row: gutter + area kode
   const gutterCol = row.children[0];
   const gutterInner = gutterCol.firstElementChild;
   const firstGutterLine = gutterInner.querySelector('div');
   const lastGutterLine = gutterInner.querySelector('div:last-child');
+  const firstHlLine = hlLines.querySelector('div');
   const taRect = ta.getBoundingClientRect();
   const padTop = parseFloat(getComputedStyle(ta).paddingTop);
   const expectedTop = taRect.top + padTop - ta.scrollTop;
   const gutterTop = firstGutterLine.getBoundingClientRect().top;
+  const hlTop = firstHlLine.getBoundingClientRect().top;
   const taCS = getComputedStyle(ta);
-  const toggleBtn = [...document.querySelectorAll('button')].find(
+  const hlM = /translate\\((-?[\\d.]+)px,\\s*(-?[\\d.]+)px\\)/.exec(hlInner.style.transform || '');
+  const gutterM = /translateY\\((-?[\\d.]+)px\\)/.exec(gutterInner.style.transform || '');
+  const toggleBtn = [...root.querySelectorAll('button')].find(
     (b) => b.textContent === 'Highlight' || b.textContent === 'Edit',
   );
-  const gutterM = /translateY\\((-?[\\d.]+)px\\)/.exec(gutterInner.style.transform || '');
   return {
     value: ta.value,
     lineCount: ta.value.split('\\n').length,
@@ -316,30 +349,18 @@ const MEASURE_FN = `(() => {
     taColor: taCS.color,
     taFontSize: taCS.fontSize,
     caretColor: taCS.caretColor,
+    spanCount: spans.length,
+    coloredSpanCount: coloredSpans,
+    hlText: hlLines.innerText.slice(0, 60),
+    hlAlignDiff: Math.abs(hlTop - expectedTop),
+    hlTransformX: hlM ? parseFloat(hlM[1]) : null,
+    hlTransformY: hlM ? parseFloat(hlM[2]) : null,
     gutterAlignDiff: Math.abs(gutterTop - expectedTop),
     gutterTransformY: gutterM ? parseFloat(gutterM[1]) : null,
-    toggleLabel: toggleBtn ? toggleBtn.textContent : null,
+    toggleAbsent: !toggleBtn,
     gutterWidth: gutterCol.getBoundingClientRect().width,
     lastGutterLineVisible:
       lastGutterLine.getBoundingClientRect().right <= gutterCol.getBoundingClientRect().right + 1,
-    errorBoundary: document.body.innerText.includes('Terjadi kesalahan'),
-  };
-})()`;
-
-const PREVIEW_MEASURE_FN = `(() => {
-  const pre = document.querySelector('pre');
-  if (!pre) return { error: 'pre pratinjau tidak ditemukan' };
-  const spans = pre.querySelectorAll('span');
-  const preCS = getComputedStyle(pre);
-  const toggleBtn = [...document.querySelectorAll('button')].find(
-    (b) => b.textContent === 'Highlight' || b.textContent === 'Edit',
-  );
-  return {
-    preVisible: preCS.display !== 'none' && pre.getClientRects().length > 0,
-    spanCount: spans.length,
-    preColor: preCS.color,
-    textareaPresent: !!document.querySelector('#regression-editor'),
-    toggleLabel: toggleBtn ? toggleBtn.textContent : null,
     errorBoundary: document.body.innerText.includes('Terjadi kesalahan'),
   };
 })()`;
@@ -368,36 +389,6 @@ function colorAlpha(color) {
   return 1; // format lain yang dikenal tanpa alpha = opaque
 }
 
-// Terang = kanal RGB semuanya >= 150 (zinc-200 = 228,228,231) atau, untuk
-// oklch()/oklab() (Tailwind v4), lightness >= 0.8; untuk color(srgb ...)
-// kanal 0..1 semuanya >= 0.59. Transparan/gelap = gagal — ini yang
-// menangkap gejala "sesudah 1 huruf teks jadi gelap".
-function colorIsLight(color) {
-  if (!color) return false;
-  const c = color.trim().toLowerCase();
-  if (c === 'transparent') return false;
-  let m = /rgba?\(([^)]+)\)/.exec(c);
-  if (m) {
-    const parts = m[1].split(',').map((s) => parseFloat(s.trim()));
-    if (parts.length === 4 && parts[3] === 0) return false;
-    return parts[0] >= 150 && parts[1] >= 150 && parts[2] >= 150;
-  }
-  m = /(?:oklch|oklab)\(([^)]+)\)/.exec(c);
-  if (m) {
-    const nums = m[1].split('/')[0].trim().split(/\s+/);
-    const first = parseFloat(nums[0]);
-    const slash = m[1].split('/');
-    if (slash.length > 1 && parseFloat(slash[1].trim()) === 0) return false;
-    return !Number.isNaN(first) && first >= 0.8;
-  }
-  m = /color\(\s*srgb\s+([^)]+)\)/.exec(c);
-  if (m) {
-    const parts = m[1].trim().split(/\s+/).map((s) => parseFloat(s));
-    return parts.length >= 3 && parts[0] >= 0.59 && parts[1] >= 0.59 && parts[2] >= 0.59;
-  }
-  return colorAlpha(color) > 0;
-}
-
 function checkScenario(name, measured, exceptions, expectedFontSize) {
   const checks = [];
   const ok = (label, pass, detail = '') => checks.push({ label, pass, detail });
@@ -414,14 +405,25 @@ function checkScenario(name, measured, exceptions, expectedFontSize) {
     `scrollTop=${measured.scrollTop} scrollHeight=${measured.scrollHeight} clientHeight=${measured.clientHeight}`);
   ok('scrollLeft terbatas', measured.scrollLeftBoundOk,
     `scrollLeft=${measured.scrollLeft} scrollWidth=${measured.scrollWidth} clientWidth=${measured.clientWidth}`);
-  ok('teks textarea tetap terang (bukan transparan/gelap)', colorIsLight(measured.taColor),
+  // Desain ronde 5: textarea SENGAJA transparan — yang terlihat adalah
+  // lapisan highlight di bawahnya. Transparan di sini = benar, bukan bug.
+  ok('textarea transparan sesuai desain live-highlight (alpha 0)', colorAlpha(measured.taColor) === 0,
     `color=${measured.taColor}`);
+  ok('lapisan highlight berisi span', measured.spanCount > 0, `${measured.spanCount} span`);
+  ok('highlight BERWARNA (keyword/string/angka berwarna, bukan polos)',
+    measured.coloredSpanCount > 0, `${measured.coloredSpanCount} span berwarna`);
+  ok('teks highlight == teks yang diketik', measured.hlText === EXPECTED_TEXT.slice(0, 60),
+    `dapat ${JSON.stringify(measured.hlText)}`);
+  ok('highlight sejajar textarea (<=1.5px)', measured.hlAlignDiff <= 1.5, `selisih=${measured.hlAlignDiff.toFixed(2)}px`);
+  ok('transform highlight X == -scrollLeft', measured.hlTransformX === -measured.scrollLeft,
+    `hlX=${measured.hlTransformX} scrollLeft=${measured.scrollLeft}`);
+  ok('transform highlight Y == -scrollTop', measured.hlTransformY === -measured.scrollTop,
+    `hlY=${measured.hlTransformY} scrollTop=${measured.scrollTop}`);
   ok('caret terlihat', colorAlpha(measured.caretColor) > 0, `caretColor=${measured.caretColor}`);
   ok('gutter sejajar textarea (<=1px)', measured.gutterAlignDiff <= 1, `selisih=${measured.gutterAlignDiff.toFixed(2)}px`);
   ok('transform gutter == -scrollTop', measured.gutterTransformY === -measured.scrollTop,
     `gutterY=${measured.gutterTransformY} scrollTop=${measured.scrollTop}`);
-  ok('tombol toggle berlabel Highlight (mode edit)', measured.toggleLabel === 'Highlight',
-    `label=${measured.toggleLabel}`);
+  ok('tidak ada lagi tombol toggle Highlight/Edit', measured.toggleAbsent === true);
   ok(`font ${expectedFontSize} (textarea)`,
     measured.taFontSize === expectedFontSize,
     `textarea=${measured.taFontSize}`);
@@ -429,25 +431,6 @@ function checkScenario(name, measured, exceptions, expectedFontSize) {
     `lebar gutter=${measured.gutterWidth.toFixed(1)}px`);
   ok('tanpa kartu ErrorBoundary', measured.errorBoundary === false);
   ok('tanpa exception halaman', exceptions.length === 0, exceptions.slice(0, 3).join(' | '));
-  return checks;
-}
-
-function checkPreview(name, preview, exceptions) {
-  const checks = [];
-  const ok = (label, pass, detail = '') => checks.push({ label, pass, detail });
-  if (preview.error) {
-    ok('pratinjau muncul', false, preview.error);
-    return checks;
-  }
-  ok('pratinjau <pre> terlihat', preview.preVisible === true);
-  ok('pratinjau berisi span highlight', preview.spanCount > 0, `${preview.spanCount} span`);
-  ok('teks pratinjau terbaca (warna bukan transparan)', colorAlpha(preview.preColor) > 0,
-    `color=${preview.preColor}`);
-  ok('textarea tidak tampil saat pratinjau', preview.textareaPresent === false);
-  ok('tombol toggle berlabel Edit (mode pratinjau)', preview.toggleLabel === 'Edit',
-    `label=${preview.toggleLabel}`);
-  ok('tanpa kartu ErrorBoundary di pratinjau', preview.errorBoundary === false);
-  ok('tanpa exception halaman di pratinjau', exceptions.length === 0, exceptions.slice(0, 3).join(' | '));
   return checks;
 }
 
@@ -494,25 +477,10 @@ async function runScenario(cdp, { name, width, height, mobile, fontSize }) {
   // setState, jadi burst ini tidak boleh mengubah nilai / memicu crash.
   await cdp.evaluate(`(() => { const ta = document.querySelector('#regression-editor'); for (let i = 0; i < 20; i++) ta.dispatchEvent(new Event('scroll')); return true; })()`);
   await sleepMs(200);
-  const afterBurst = await cdp.evaluate(`(() => ({ value: document.querySelector('#regression-editor').value, eb: document.body.innerText.includes('Terjadi kesalahan') }))()`);
+  const afterBurst = await cdp.evaluate(`(() => { const ta = document.querySelector('#regression-editor'); const root = ta.closest('[data-code-editor]'); const spans = root.querySelectorAll('[aria-hidden] span'); let colored = 0; spans.forEach((s) => { if (/text-(violet|emerald|amber|sky|orange)-300/.test(s.className)) colored++; }); return { value: ta.value, eb: document.body.innerText.includes('Terjadi kesalahan'), colored }; })()`);
   checks.push({ label: 'burst 20x scroll tidak mengubah nilai', pass: afterBurst.value === EXPECTED_TEXT, detail: '' });
   checks.push({ label: 'burst 20x scroll tanpa ErrorBoundary', pass: afterBurst.eb === false, detail: '' });
-
-  // Toggle ke pratinjau Highlight, lalu kembali ke Edit.
-  await cdp.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Highlight')?.click()`);
-  await sleepMs(300);
-  const preview = await cdp.evaluate(PREVIEW_MEASURE_FN);
-  for (const c of checkPreview(name, preview, exceptions)) checks.push(c);
-  await cdp.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Edit')?.click()`);
-  await sleepMs(300);
-  const back = await cdp.evaluate(`(() => { const ta = document.querySelector('#regression-editor'); if (!ta) return { error: 'textarea hilang sesudah kembali ke Edit' }; return { value: ta.value, color: getComputedStyle(ta).color, eb: document.body.innerText.includes('Terjadi kesalahan') }; })()`);
-  if (back.error) {
-    checks.push({ label: 'kembali ke Edit: textarea ada lagi', pass: false, detail: back.error });
-  } else {
-    checks.push({ label: 'kembali ke Edit: nilai utuh', pass: back.value === EXPECTED_TEXT, detail: '' });
-    checks.push({ label: 'kembali ke Edit: teks tetap terang', pass: colorIsLight(back.color), detail: `color=${back.color}` });
-    checks.push({ label: 'kembali ke Edit: tanpa ErrorBoundary', pass: back.eb === false, detail: '' });
-  }
+  checks.push({ label: 'burst 20x scroll: highlight berwarna tetap ada', pass: afterBurst.colored > 0, detail: `${afterBurst.colored} span berwarna` });
 
   let passed = 0;
   for (const c of checks) {
@@ -526,10 +494,10 @@ async function runScenario(cdp, { name, width, height, mobile, fontSize }) {
 // Skenario probe tabrakan key (mobile saja — HP user yang crash).
 // Mengetik "select" huruf demi huruf (jalur "1 huruf" yang dilaporkan
 // user), lalu bentuk "  SELECT" (teks polos di indeks 0 + span highlight
-// key=0 — tabrakan yang dulu membuat React kehilangan node di <pre>),
-// hapus 2 spasi awal (Home + Delete), tambah lagi 2 spasi awal, lalu
-// toggle pratinjau. Dicek sesudah SETIAP langkah: nilai benar, teks
-// tetap terang, tanpa kartu ErrorBoundary, tanpa exception.
+// key=0 — tabrakan yang dulu membuat React kehilangan node di lapisan
+// highlight), hapus 2 spasi awal (Home + Delete), tambah lagi 2 spasi
+// awal. Dicek sesudah SETIAP langkah: nilai benar, highlight hidup
+// (span berwarna ada), tanpa kartu ErrorBoundary, tanpa exception.
 async function runProbeScenario(cdp, { name, width, height, mobile }) {
   console.log(`\n== Skenario ${name} (${width}x${height}${mobile ? ' mobile' : ''}) ==`);
   await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -562,15 +530,21 @@ async function runProbeScenario(cdp, { name, width, height, mobile }) {
   await cdp.evaluate(`document.querySelector('#regression-editor').focus()`);
   const checks = [];
   const ok = (label, pass, detail = '') => checks.push({ label, pass, detail });
-  const PROBE_FN = `(() => { const ta = document.querySelector('#regression-editor'); if (!ta) return { error: 'tidak ada textarea' }; return { value: ta.value, color: getComputedStyle(ta).color, eb: document.body.innerText.includes('Terjadi kesalahan') }; })()`;
-  const probe = async (label, expectedValue) => {
+  const PROBE_FN = `(() => { const ta = document.querySelector('#regression-editor'); if (!ta) return { error: 'tidak ada textarea' }; const root = ta.closest('[data-code-editor]'); const spans = root.querySelectorAll('[aria-hidden] span'); let colored = 0; spans.forEach((s) => { if (/text-(violet|emerald|amber|sky|orange)-300/.test(s.className)) colored++; }); return { value: ta.value, taColor: getComputedStyle(ta).color, spanCount: spans.length, colored, eb: document.body.innerText.includes('Terjadi kesalahan') }; })()`;
+  const probe = async (label, expectedValue, expectColored) => {
     const m = await cdp.evaluate(PROBE_FN);
     if (m.error) {
       ok(`${label}: editor ada`, false, m.error);
       return;
     }
     ok(`${label}: nilai benar`, m.value === expectedValue, `dapat ${JSON.stringify(m.value)}`);
-    ok(`${label}: teks tetap terang`, colorIsLight(m.color), `color=${m.color}`);
+    ok(`${label}: textarea tetap transparan (desain live-highlight)`, colorAlpha(m.taColor) === 0, `color=${m.taColor}`);
+    ok(`${label}: lapisan highlight me-render span`, m.spanCount > 0, `${m.spanCount} span`);
+    // 's'..'selec' belum membentuk keyword utuh — span berwarna baru
+    // wajib ada sesudah kata "select" lengkap (dan langkah berikutnya).
+    if (expectColored) {
+      ok(`${label}: highlight berwarna hidup`, m.colored > 0, `${m.colored} span berwarna`);
+    }
     ok(`${label}: tanpa ErrorBoundary`, m.eb === false);
   };
 
@@ -579,29 +553,21 @@ async function runProbeScenario(cdp, { name, width, height, mobile }) {
     await typeText(cdp, ch);
     typed += ch;
     await sleepMs(60);
-    await probe(`ketik "${typed}"`, typed);
+    await probe(`ketik "${typed}"`, typed, typed === 'select');
   }
   await pressEnter(cdp);
   await typeText(cdp, '  SELECT');
   await sleepMs(100);
-  await probe('baris "  SELECT"', 'select\n  SELECT');
+  await probe('baris "  SELECT"', 'select\n  SELECT', true);
   await pressHome(cdp);
   await pressDelete(cdp);
   await pressDelete(cdp);
   await sleepMs(100);
-  await probe('hapus 2 spasi awal ("SELECT")', 'select\nSELECT');
+  await probe('hapus 2 spasi awal ("SELECT")', 'select\nSELECT', true);
   await pressHome(cdp);
   await typeText(cdp, '  ');
   await sleepMs(100);
-  await probe('tambah 2 spasi awal ("  SELECT")', 'select\n  SELECT');
-  // Pratinjau highlight untuk isi yang sama (bentuk tabrakan ikut dirender).
-  await cdp.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Highlight')?.click()`);
-  await sleepMs(300);
-  const preview = await cdp.evaluate(PREVIEW_MEASURE_FN);
-  for (const c of checkPreview(name, preview, exceptions)) checks.push(c);
-  await cdp.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Edit')?.click()`);
-  await sleepMs(300);
-  await probe('kembali ke Edit', 'select\n  SELECT');
+  await probe('tambah 2 spasi awal ("  SELECT")', 'select\n  SELECT', true);
   ok('tanpa exception halaman', exceptions.length === 0, exceptions.slice(0, 3).join(' | '));
 
   let passed = 0;
@@ -616,6 +582,9 @@ async function runProbeScenario(cdp, { name, width, height, mobile }) {
 function resolveChrome() {
   // Chrome adalah paket sistem (/usr) dan HILANG saat VM restart/rebuild —
   // cari di semua lokasi yang dikenal, gagal dengan pesan jelas bila tidak ada.
+  // CATATAN: /opt/meta-chromium/chrome SENGAJA tidak ada di daftar —
+  // itu browser Muse yang dikelola (kebijakan WebGL Hatch) dan menolak
+  // start headless ("Hatch WebGL domain policy is required").
   const candidates = [
     process.env.CHROME_PATH,
     '/usr/bin/google-chrome',

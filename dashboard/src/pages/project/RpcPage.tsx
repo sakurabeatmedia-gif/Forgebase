@@ -197,7 +197,7 @@ export default function RpcPage({ ref, apiKey }: { ref: string; apiKey: string |
             </div>
             <div className="min-w-64 flex-1">
               <label className={labelCls} htmlFor="rpc-call-args">Arguments (JSON object)</label>
-              <Input id="rpc-call-args" value={callArgs} onChange={(e) => setCallArgs(e.target.value)} placeholder='{"a": 2, "b": 3}' />
+              <CodeEditor id="rpc-call-args" rows={3} lang="json" value={callArgs} onChange={setCallArgs} placeholder='{"a": 2, "b": 3}' />
             </div>
           </div>
           <ErrorBox error={callError} />
