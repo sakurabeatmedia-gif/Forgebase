@@ -4,8 +4,8 @@
 // dev, or the live URL in production. Set VITE_API_URL only when the
 // API lives on a different origin.
 
-// Runtime override: config.js (satu baris, disuntik ke dist/index.html
-// sebagai langkah build) boleh mengubah API tanpa rebuild. VITE_API_URL
+// Runtime override: config.js (public/config.js, dimuat dari index.html
+// SEBELUM bundle) boleh mengubah API tanpa rebuild. VITE_API_URL
 // build-time tetap dipakai sebagai fallback bila config.js tidak ada.
 declare global {
   interface Window {
