@@ -2,9 +2,47 @@
 // nav; project pages get the grouped project nav underneath.
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { navigate, projectUrl, type ProjectPage, type Route } from '../lib/router';
+import { goBack, navigate, projectUrl, type ProjectPage, type Route } from '../lib/router';
 import { getConsoleEmail } from '../lib/api';
 import { Button } from './ui';
+
+// Breadcrumb labels (Indonesian, same words as the sidebar nav).
+const PROJECT_PAGE_LABELS: Record<string, string> = {
+  overview: 'Gambaran Umum',
+  usage: 'Penggunaan',
+  advisors: 'Penasihat',
+  backups: 'Cadangan',
+  tables: 'Editor Tabel',
+  sql: 'Editor SQL',
+  auth: 'Otentikasi',
+  storage: 'Storage',
+  functions: 'Fungsi',
+  secrets: 'Secrets',
+  realtime: 'Realtime',
+  api: 'Dokumen API',
+  keys: 'Kunci API',
+  settings: 'Pengaturan Proyek',
+  logs: 'Log',
+  webhooks: 'Webhooks',
+  rpc: 'Fungsi Basis Data',
+  graphql: 'GraphQL',
+  schema: 'Skema',
+  extensions: 'Ekstensi',
+  roles: 'Peran',
+};
+
+const GLOBAL_PAGE_LABELS: Record<string, string> = {
+  projects: 'Projects',
+  organizations: 'Organizations',
+  audit: 'Audit Logs',
+  settings: 'Settings',
+  faq: 'FAQ',
+};
+
+interface Crumb {
+  label: string;
+  href?: string;
+}
 
 // ---------------------------------------------------------------- icons
 // Small inline stroke icons (16px, currentColor). No emoji as icons.
@@ -167,6 +205,9 @@ function Icon({ name, className }: { name: string; className?: string }) {
         <path d="M9.6 9.3a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.6" />
         <path d="M12 16.8h.01" />
       </>
+    ),
+    back: (
+      <path d="M19 12H5M11 18l-6-6 6-6" />
     ),
   };
   const d = paths[name];
@@ -479,6 +520,35 @@ export function Shell({
   const inProject = route.name === 'project';
   const closeMenu = () => setMenuOpen(false);
 
+  // Header Back button + breadcrumb. The Back button follows the
+  // in-app route history (goBack): previous view when the user drilled
+  // down through the console, parent route when the page was opened as
+  // a deep link. Home is the root and gets no Back button.
+  // 'keys' is not in the ProjectPage union (router.ts) — detect it from
+  // the hash, like PROJECT_NAV does.
+  const isKeysPage =
+    inProject &&
+    typeof window !== 'undefined' &&
+    window.location.hash.includes(`/project/${encodeURIComponent(route.ref)}/keys`);
+  const crumbs: Crumb[] = [];
+  let backFallback = '#/';
+  if (route.name === 'home') {
+    crumbs.push({ label: 'Home' });
+  } else if (inProject) {
+    const overviewHref = projectUrl(route.ref);
+    crumbs.push({ label: 'Home', href: '#/' });
+    crumbs.push({ label: 'Projects', href: '#/projects' });
+    crumbs.push({ label: projectName ?? projectRef ?? route.ref, href: overviewHref });
+    if (route.page !== 'overview' || isKeysPage) {
+      crumbs.push({ label: PROJECT_PAGE_LABELS[isKeysPage ? 'keys' : route.page] ?? route.page });
+    }
+    backFallback = route.page === 'overview' && !isKeysPage ? '#/projects' : overviewHref;
+  } else if (route.name !== 'login') {
+    crumbs.push({ label: 'Home', href: '#/' });
+    crumbs.push({ label: GLOBAL_PAGE_LABELS[route.name] ?? route.name });
+    backFallback = '#/';
+  }
+
   const sidebar = (onNavigate?: () => void) => (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 px-3 py-4">
@@ -567,18 +637,51 @@ export function Shell({
 
       <div className="min-w-0 flex-1 md:ml-60">
         <header className="sticky top-0 z-10 border-b border-zinc-200 bg-white/95 backdrop-blur">
-          <div className="flex items-center gap-3 px-4 py-3 sm:px-6">
-            <button
-              type="button"
-              className="rounded-md border border-zinc-300 px-2 py-1 text-sm text-zinc-700 md:hidden"
-              onClick={() => setMenuOpen((v) => !v)}
-              aria-label="Toggle navigation menu"
-            >
-              Menu
-            </button>
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold text-zinc-900">{title}</h1>
-              {subtitle && <p className="truncate text-xs text-zinc-500">{subtitle}</p>}
+          <div className="px-4 pt-3 sm:px-6">
+            {crumbs.length > 1 && (
+              <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <button
+                  type="button"
+                  onClick={() => goBack(backFallback)}
+                  aria-label="Kembali ke tampilan sebelumnya"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  <Icon name="back" />
+                  Kembali
+                </button>
+                <nav aria-label="Breadcrumb" className="min-w-0">
+                  <ol className="flex flex-wrap items-center gap-1 text-xs text-zinc-500">
+                    {crumbs.map((c, i) => (
+                      <li key={`${c.label}-${i}`} className="flex min-w-0 items-center gap-1">
+                        {i > 0 && <span aria-hidden className="text-zinc-300">/</span>}
+                        {c.href && i < crumbs.length - 1 ? (
+                          <a href={c.href} className="truncate hover:text-zinc-900 hover:underline">
+                            {c.label}
+                          </a>
+                        ) : (
+                          <span aria-current="page" className="truncate font-medium text-zinc-900">
+                            {c.label}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </nav>
+              </div>
+            )}
+            <div className="flex items-center gap-3 pb-3">
+              <button
+                type="button"
+                className="rounded-md border border-zinc-300 px-2 py-1 text-sm text-zinc-700 md:hidden"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label="Toggle navigation menu"
+              >
+                Menu
+              </button>
+              <div className="min-w-0">
+                <h1 className="truncate text-lg font-semibold text-zinc-900">{title}</h1>
+                {subtitle && <p className="truncate text-xs text-zinc-500">{subtitle}</p>}
+              </div>
             </div>
           </div>
         </header>

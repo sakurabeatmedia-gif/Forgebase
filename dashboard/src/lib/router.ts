@@ -100,3 +100,48 @@ export function navigate(path: string) {
 export function projectUrl(ref: string, page: ProjectPage = 'overview'): string {
   return `#/project/${encodeURIComponent(ref)}${page === 'overview' ? '' : `/${page}`}`;
 }
+
+// ---- In-app back history (tombol Kembali di header) ----
+// The hash router has no server round-trips, so the browser history
+// stack IS the in-app route history — but the user should not have to
+// reach for the browser back button. We mirror the visited hashes in
+// our own stack so the header Back button can go to the previous view
+// (and, for a deep link opened with an empty stack, to the parent
+// route instead). The listener also understands the browser's own
+// back/forward: stepping back pops, stepping forward pushes again.
+let backStack: string[] = [];
+let backHistoryReady = false;
+
+export function initRouteHistory(): void {
+  if (backHistoryReady) return;
+  backHistoryReady = true;
+  backStack = [window.location.hash || '#/'];
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash || '#/';
+    const top = backStack[backStack.length - 1];
+    if (hash === top) return;
+    const prev = backStack[backStack.length - 2];
+    if (hash === prev) backStack.pop();
+    else backStack.push(hash);
+  });
+}
+
+export function canGoBack(): boolean {
+  return backStack.length > 1;
+}
+
+/**
+ * Go to the previous in-app view; when there is none (e.g. the page
+ * was opened as a deep link), go to the parent route instead.
+ */
+export function goBack(fallback: string): void {
+  if (backStack.length > 1) {
+    backStack.pop();
+    const target = backStack[backStack.length - 1];
+    if ((window.location.hash || '#/') !== target) {
+      window.location.hash = target.startsWith('#') ? target.slice(1) : target;
+    }
+  } else {
+    navigate(fallback);
+  }
+}

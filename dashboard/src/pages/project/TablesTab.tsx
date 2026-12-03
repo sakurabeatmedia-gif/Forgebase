@@ -1205,7 +1205,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Row detail</h3>
                     <Button variant="ghost" onClick={() => setDetailRow(null)} className={btnGhostLight}>
-                      Close
+                      ← Kembali ke tabel
                     </Button>
                   </div>
                   <CodeBlock code={JSON.stringify(detailRow, null, 2)} lang="json" />

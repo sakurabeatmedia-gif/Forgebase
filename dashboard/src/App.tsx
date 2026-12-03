@@ -30,7 +30,7 @@ import BackupsPage from './pages/project/BackupsPage';
 import LogsPage from './pages/project/LogsPage';
 import { Shell } from './components/layout';
 import { clearConsoleSession, getConsoleToken, startConsoleTokenWatchdog } from './lib/api';
-import { useHashRoute } from './lib/router';
+import { initRouteHistory, useHashRoute } from './lib/router';
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(() => getConsoleToken() !== null);
@@ -41,6 +41,9 @@ export default function App() {
   // (login itself starts it via setConsoleSession).
   useEffect(() => {
     if (getConsoleToken()) startConsoleTokenWatchdog();
+    // Mirror the hash history so the header Back button can return to
+    // the previous in-app view.
+    initRouteHistory();
   }, []);
 
   function logout() {
