@@ -20,7 +20,7 @@ const SECTIONS: Section[] = [
       },
       {
         q: 'Kenapa tombol Google atau GitHub tidak aktif?',
-        a: 'Login OAuth itu belum dikonfigurasi di server ini. Minta admin mengatur GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET atau GITHUB_CLIENT_ID/GITHUB_CLIENT_SECRET.',
+        a: 'Login Google dan GitHub sudah tersedia di server ini. Bila tombol tetap tidak aktif, muat ulang halaman atau periksa status konfigurasi di halaman Settings.',
       },
       {
         q: 'Apakah akun baru bisa melihat proyek orang lain?',
