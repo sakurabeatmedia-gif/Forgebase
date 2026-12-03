@@ -2,6 +2,17 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '../../lib/api';
 import { Button, Card, CodeBlock, CodeEditor, ErrorBox, Input, Spinner, labelCls } from '../../components/ui';
 
+// Light theme: the shared ui.tsx primitives are dark and owned elsewhere, so
+// this page overrides them per element (Tailwind v4 `!` wins over the base
+// classes). CodeBlock/CodeEditor stay dark on purpose.
+const cardCls = 'rounded-xl! border-zinc-200! bg-white! shadow-sm';
+const inputLight =
+  'bg-white! border-zinc-300! text-zinc-900! placeholder-zinc-400! focus:border-violet-500! focus:ring-violet-500!';
+const btnPrimaryLight = 'bg-violet-600! hover:bg-violet-700!';
+const btnSecondaryLight = 'bg-white! border-zinc-300! text-zinc-700! hover:bg-zinc-50!';
+const btnDangerLight = 'bg-red-100! border-red-200! text-red-700! hover:bg-red-200!';
+const lblCls = `${labelCls} text-zinc-500!`;
+
 interface SqlResult {
   columns: string[];
   rows: Record<string, unknown>[];
@@ -106,35 +117,34 @@ export default function SqlTab({ ref }: { ref: string }) {
 
   return (
     <div className="space-y-6">
-      <Card>
-        <h2 className="mb-1 text-sm font-semibold text-zinc-100">Saved queries</h2>
+      <Card className={cardCls}>
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900">Saved queries</h2>
         <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-          Snippets saved to your account for this project. Click one to load it into
-          the editor, or delete it. Saving stores the current editor text under a name.
+          Click one to load it into the editor.
         </p>
         <ErrorBox error={savedError} />
         {savedLoading ? (
           <Spinner label="Loading saved queries…" />
         ) : saved.length === 0 ? (
-          <p className="mb-3 text-sm text-zinc-400">No saved queries for this project yet.</p>
+          <p className="mb-3 text-sm text-zinc-500">No saved queries for this project yet.</p>
         ) : (
           <ul className="mb-3 space-y-1">
             {saved.map((q) => (
-              <li key={q.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
+              <li key={q.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
                 <button
                   type="button"
                   onClick={() => setSql(q.sql)}
                   className="min-w-0 flex-1 text-left"
                   title="Load into the editor"
                 >
-                  <span className="block truncate font-mono text-xs text-zinc-200">{q.name}</span>
+                  <span className="block truncate font-mono text-xs text-zinc-700">{q.name}</span>
                   <span className="block truncate font-mono text-xs text-zinc-500">{q.sql}</span>
                 </button>
                 <span className="flex shrink-0 gap-2">
-                  <Button variant="secondary" onClick={() => { setSql(q.sql); }}>
+                  <Button variant="secondary" onClick={() => { setSql(q.sql); }} className={btnSecondaryLight}>
                     Load
                   </Button>
-                  <Button variant="danger" onClick={() => deleteSaved(q.id)}>Delete</Button>
+                  <Button variant="danger" onClick={() => deleteSaved(q.id)} className={btnDangerLight}>Delete</Button>
                 </span>
               </li>
             ))}
@@ -142,39 +152,36 @@ export default function SqlTab({ ref }: { ref: string }) {
         )}
         <form onSubmit={saveQuery} className="flex flex-wrap items-end gap-2">
           <div className="min-w-48 flex-1">
-            <label className={labelCls} htmlFor="save-name">Save current query as</label>
-            <Input id="save-name" value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="e.g. Recent todos" />
+            <label className={lblCls} htmlFor="save-name">Save current query as</label>
+            <Input id="save-name" value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="e.g. Recent todos"  className={inputLight} />
           </div>
-          <Button type="submit" disabled={saving || !saveName.trim() || !sql.trim()}>
+          <Button type="submit" disabled={saving || !saveName.trim() || !sql.trim()} className={btnPrimaryLight}>
             {saving ? 'Saving…' : 'Save query'}
           </Button>
         </form>
       </Card>
 
-      <Card>
-        <h2 className="mb-1 text-sm font-semibold text-zinc-100">SQL editor</h2>
+      <Card className={cardCls}>
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900">SQL editor</h2>
         <p className="mb-4 text-xs leading-relaxed text-zinc-500">
-          Run SQL against this project's schema (<code className="font-mono">p_{ref}</code> — table
-          names can be written unqualified). <code className="font-mono">SELECT</code> /{' '}
-          <code className="font-mono">WITH</code> queries run read-only. Writes and DDL need the
-          checkbox below, run with a 5 second statement timeout, and return at most 1000 rows.
-          The internal <code className="font-mono">forge</code> schema can only be read, never
-          written. Only one statement per run.
+          Table names can be written unqualified. <code className="font-mono">SELECT</code> /{' '}
+          <code className="font-mono">WITH</code> run read-only — writes need the checkbox below.
+          One statement per run, max 1000 rows.
         </p>
         <form onSubmit={run} className="space-y-3">
           <div>
-            <label className={labelCls} htmlFor="sql-query">SQL</label>
+            <label className={lblCls} htmlFor="sql-query">SQL</label>
             <CodeEditor id="sql-query" rows={12} lang="sql" value={sql} onChange={setSql} />
           </div>
-          <label className="flex items-center gap-2 text-sm text-zinc-300">
+          <label className="flex items-center gap-2 text-sm text-zinc-600">
             <input type="checkbox" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} />
             Allow writes / DDL (INSERT, UPDATE, DELETE, CREATE TABLE, …)
           </label>
           <div className="flex gap-2">
-            <Button type="submit" disabled={running || !sql.trim()}>
+            <Button type="submit" disabled={running || !sql.trim()} className={btnPrimaryLight}>
               {running ? 'Running…' : 'Run query'}
             </Button>
-            <Button variant="secondary" onClick={() => setSql(EXAMPLE)}>
+            <Button variant="secondary" onClick={() => setSql(EXAMPLE)} className={btnSecondaryLight}>
               Reset example
             </Button>
           </div>
@@ -183,12 +190,12 @@ export default function SqlTab({ ref }: { ref: string }) {
       </Card>
 
       {result !== null && (
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">
+        <Card className={cardCls}>
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">
             Result <span className="ml-2 text-xs font-normal text-zinc-500">{result.rowCount} row(s)</span>
           </h2>
           {result.rows.length === 0 ? (
-            <p className="text-sm text-zinc-400">
+            <p className="text-sm text-zinc-500">
               Query ran successfully and returned no rows.
               {result.columns.length > 0 && ` Columns: ${result.columns.join(', ')}.`}
             </p>
@@ -196,7 +203,7 @@ export default function SqlTab({ ref }: { ref: string }) {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="border-b border-zinc-800 text-xs uppercase text-zinc-500">
+                  <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
                     {result.columns.map((c) => (
                       <th key={c} className="px-2 py-2 font-medium">{c}</th>
                     ))}
@@ -204,9 +211,9 @@ export default function SqlTab({ ref }: { ref: string }) {
                 </thead>
                 <tbody>
                   {result.rows.map((row, i) => (
-                    <tr key={i} className="border-b border-zinc-800/60">
+                    <tr key={i} className="border-b border-zinc-100">
                       {result.columns.map((c) => (
-                        <td key={c} className="max-w-xs truncate px-2 py-2 font-mono text-xs text-zinc-300">
+                        <td key={c} className="max-w-xs truncate px-2 py-2 font-mono text-xs text-zinc-700">
                           {typeof row[c] === 'object' ? JSON.stringify(row[c]) : String(row[c] ?? '')}
                         </td>
                       ))}
@@ -226,10 +233,10 @@ export default function SqlTab({ ref }: { ref: string }) {
       )}
 
       {history.length > 0 && (
-        <Card>
+        <Card className={cardCls}>
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-zinc-100">Run history</h2>
-            <Button variant="secondary" onClick={() => setHistory([])}>
+            <h2 className="text-sm font-semibold text-zinc-900">Run history</h2>
+            <Button variant="secondary" onClick={() => setHistory([])} className={btnSecondaryLight}>
               Clear
             </Button>
           </div>
@@ -239,23 +246,19 @@ export default function SqlTab({ ref }: { ref: string }) {
                 <button
                   type="button"
                   onClick={() => setSql(h.sql)}
-                  className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-zinc-800"
+                  className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-zinc-50"
                   title="Load this query back into the editor"
                 >
-                  <span className={`mr-2 font-mono text-xs ${h.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+                  <span className={`mr-2 rounded-full px-2 py-0.5 font-mono text-xs font-medium ${h.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                     {h.ok ? `OK${h.rowCount !== null ? ` · ${h.rowCount} row(s)` : ''}` : 'ERROR'}
                   </span>
-                  <span className="font-mono text-xs text-zinc-300">{h.sql}</span>
+                  <span className="font-mono text-xs text-zinc-700">{h.sql}</span>
                   <span className="ml-2 text-xs text-zinc-500">{h.at}</span>
-                  {h.error && <span className="block truncate font-mono text-xs text-red-300">{h.error}</span>}
+                  {h.error && <span className="block truncate font-mono text-xs text-red-700">{h.error}</span>}
                 </button>
               </li>
             ))}
           </ul>
-          <p className="mt-2 text-xs text-zinc-500">
-            Click a past run to load its SQL back into the editor. History lives only in this
-            browser session.
-          </p>
         </Card>
       )}
     </div>

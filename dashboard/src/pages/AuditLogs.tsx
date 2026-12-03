@@ -94,9 +94,8 @@ export default function AuditLogs() {
         <Spinner label="Loading audit logs…" />
       ) : rows.length === 0 ? (
         <Card>
-          <p className="text-sm text-zinc-400">
-            No audit entries yet. Console writes (table create/drop, policy changes, key rotation,
-            secret changes, user deletes, SQL writes) are recorded here.
+          <p className="text-sm text-zinc-500">
+No audit entries yet.
           </p>
         </Card>
       ) : (
@@ -104,7 +103,7 @@ export default function AuditLogs() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
-                <tr className="border-b border-zinc-800 text-xs uppercase text-zinc-500">
+                <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
                   <th className="px-2 py-2 font-medium">Time</th>
                   <th className="px-2 py-2 font-medium">Action</th>
                   <th className="px-2 py-2 font-medium">Project</th>
@@ -114,13 +113,13 @@ export default function AuditLogs() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.id} className="border-b border-zinc-800/60 align-top">
-                    <td className="whitespace-nowrap px-2 py-2 text-xs text-zinc-400">
+                  <tr key={r.id} className="border-b border-zinc-100 align-top">
+                    <td className="whitespace-nowrap px-2 py-2 text-xs text-zinc-500">
                       {new Date(r.created_at).toLocaleString()}
                     </td>
-                    <td className="px-2 py-2 font-mono text-xs text-zinc-200">{r.action}</td>
-                    <td className="px-2 py-2 font-mono text-xs text-zinc-300">{r.project_ref ?? '—'}</td>
-                    <td className="px-2 py-2 text-xs text-zinc-400">{r.console_email}</td>
+                    <td className="px-2 py-2 font-mono text-xs text-zinc-800">{r.action}</td>
+                    <td className="px-2 py-2 font-mono text-xs text-zinc-700">{r.project_ref ?? '—'}</td>
+                    <td className="px-2 py-2 text-xs text-zinc-500">{r.console_email}</td>
                     <td className="max-w-xs truncate px-2 py-2 font-mono text-xs text-zinc-500">
                       {r.details ? JSON.stringify(r.details) : '—'}
                     </td>

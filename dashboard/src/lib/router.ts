@@ -12,6 +12,7 @@ export type Route =
   | { name: 'organizations' }
   | { name: 'audit' }
   | { name: 'settings' }
+  | { name: 'faq' }
   | { name: 'project'; ref: string; page: ProjectPage };
 
 export type ProjectPage =
@@ -70,6 +71,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'organizations') return { name: 'organizations' };
   if (parts[0] === 'audit') return { name: 'audit' };
   if (parts[0] === 'settings') return { name: 'settings' };
+  if (parts[0] === 'faq') return { name: 'faq' };
   if (parts[0] === 'project' && parts[1]) {
     const page = parts[2] as ProjectPage | undefined;
     return {

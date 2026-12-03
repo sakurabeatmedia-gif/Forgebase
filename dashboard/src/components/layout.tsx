@@ -1,12 +1,5 @@
-// App shell: left sidebar navigation + top header, Supabase-console style.
-// Global pages get the global nav; project pages get the project nav
-// underneath, with a project switcher at the top of the sidebar.
-//
-// Project nav is grouped (Supabase-style): top-level items plus
-// collapsible groups (Basis Data, Edge Functions, API & Pengaturan).
-// Collapse state persists in localStorage; the group holding the active
-// page always opens automatically. On mobile the sidebar is a drawer
-// that closes when a nav link is tapped.
+// App shell: dark sidebar + light content. Global pages get the global
+// nav; project pages get the grouped project nav underneath.
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { navigate, projectUrl, type ProjectPage, type Route } from '../lib/router';
@@ -168,6 +161,13 @@ function Icon({ name, className }: { name: string; className?: string }) {
     chevron: (
       <path d="m6 9 6 6 6-6" />
     ),
+    help: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9.6 9.3a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1.1.9-1.1 1.6" />
+        <path d="M12 16.8h.01" />
+      </>
+    ),
   };
   const d = paths[name];
   if (!d) return null;
@@ -215,6 +215,7 @@ export const GLOBAL_NAV: (route: Route) => NavItem[] = (route) => [
   item('Organizations', '#/organizations', route.name === 'organizations', 'building'),
   item('Audit Logs', '#/audit', route.name === 'audit', 'scroll'),
   item('Settings', '#/settings', route.name === 'settings', 'gear'),
+  item('FAQ', '#/faq', route.name === 'faq', 'help'),
 ];
 
 // Route 'keys' belum ada di ProjectPage (router.ts, dibuat Worker 3):
@@ -302,11 +303,11 @@ function NavLink({ navItem, onNavigate }: { navItem: NavItem; onNavigate?: () =>
       onClick={onNavigate}
       className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-sm ${
         navItem.active
-          ? 'bg-emerald-950 font-medium text-emerald-200'
-          : 'text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100'
+          ? 'bg-violet-600/15 font-medium text-[#BB86FC] shadow-[inset_3px_0_0_#BB86FC]'
+          : 'text-zinc-300 hover:bg-white/5 hover:text-zinc-100'
       }`}
     >
-      <span className={navItem.active ? 'text-emerald-300' : 'text-zinc-400'}>
+      <span className={navItem.active ? 'text-[#BB86FC]' : 'text-zinc-400'}>
         <Icon name={navItem.icon} />
       </span>
       <span className="truncate">{navItem.label}</span>
@@ -340,11 +341,11 @@ function NavGroup({
         aria-expanded={open}
         className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm ${
           hasActive && !open
-            ? 'font-medium text-emerald-200'
-            : 'text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100'
+            ? 'font-medium text-[#BB86FC]'
+            : 'text-zinc-300 hover:bg-white/5 hover:text-zinc-100'
         }`}
       >
-        <span className={hasActive ? 'text-emerald-300' : 'text-zinc-400'}>
+        <span className={hasActive ? 'text-[#BB86FC]' : 'text-zinc-400'}>
           <Icon name={icon} />
         </span>
         <span className="flex-1 truncate text-left">{label}</span>
@@ -482,9 +483,7 @@ export function Shell({
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 px-3 py-4">
         <a href="#/" onClick={onNavigate} className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-emerald-600 text-sm font-bold text-white">
-            F
-          </span>
+          <img src="./logo.png" alt="ForgeBase" className="h-9 shrink-0" />
           <span className="text-base font-semibold text-zinc-50">ForgeBase</span>
           <span className="text-xs text-zinc-500">console</span>
         </a>
@@ -493,7 +492,7 @@ export function Shell({
             type="button"
             onClick={closeMenu}
             aria-label="Tutup menu navigasi"
-            className="rounded-md px-2 py-1 text-lg leading-none text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md px-2 py-1 text-lg leading-none text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
           >
             ✕
           </button>
@@ -539,7 +538,7 @@ export function Shell({
             {email}
           </p>
         )}
-        <Button variant="ghost" className="mt-1 px-0" onClick={onLogout}>
+        <Button variant="ghostDark" className="mt-1 px-0" onClick={onLogout}>
           Log out
         </Button>
       </div>
@@ -547,9 +546,9 @@ export function Shell({
   );
 
   return (
-    <div className="flex min-h-screen bg-[#0b0d10] text-zinc-200">
+    <div className="flex min-h-screen bg-zinc-100 text-zinc-900">
       {/* Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 hidden w-60 border-r border-zinc-800 bg-zinc-950 md:block">
+      <aside className="fixed inset-y-0 left-0 hidden w-60 border-r border-zinc-800 bg-[#14101f] md:block">
         {sidebar()}
       </aside>
       {/* Mobile sidebar (drawer) */}
@@ -560,25 +559,25 @@ export function Shell({
             onClick={closeMenu}
             aria-hidden
           />
-          <aside className="absolute inset-y-0 left-0 w-60 border-r border-zinc-800 bg-zinc-950">
+          <aside className="absolute inset-y-0 left-0 w-60 border-r border-zinc-800 bg-[#14101f]">
             {sidebar(closeMenu)}
           </aside>
         </div>
       )}
 
       <div className="min-w-0 flex-1 md:ml-60">
-        <header className="sticky top-0 z-10 border-b border-zinc-800 bg-[#0b0d10]/95 backdrop-blur">
+        <header className="sticky top-0 z-10 border-b border-zinc-200 bg-white/95 backdrop-blur">
           <div className="flex items-center gap-3 px-4 py-3 sm:px-6">
             <button
               type="button"
-              className="rounded-md border border-zinc-700 px-2 py-1 text-sm text-zinc-300 md:hidden"
+              className="rounded-md border border-zinc-300 px-2 py-1 text-sm text-zinc-700 md:hidden"
               onClick={() => setMenuOpen((v) => !v)}
               aria-label="Toggle navigation menu"
             >
               Menu
             </button>
             <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold text-zinc-50">{title}</h1>
+              <h1 className="truncate text-lg font-semibold text-zinc-900">{title}</h1>
               {subtitle && <p className="truncate text-xs text-zinc-500">{subtitle}</p>}
             </div>
           </div>
@@ -586,8 +585,8 @@ export function Shell({
 
         <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">{children}</main>
 
-        <footer className="border-t border-zinc-800 py-4 text-center text-xs text-zinc-600">
-          ForgeBase — self-hosted Backend-as-a-Service. No paid services, no third-party components.
+        <footer className="border-t border-zinc-200 py-4 text-center text-xs text-zinc-400">
+          ForgeBase — self-hosted Backend-as-a-Service.
         </footer>
       </div>
     </div>

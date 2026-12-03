@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, COLUMN_TYPES, type TableColumn, type TableDef, type RowsResponse } from '../../lib/api';
-import { Button, Card, CodeEditor, ErrorBox, Input, Select, Spinner, labelCls, looksLikeJson } from '../../components/ui';
+import { api, API_URL, COLUMN_TYPES, getFreshConsoleToken, type TableColumn, type TableDef, type RowsResponse } from '../../lib/api';
+import { Button, Card, CodeBlock, CodeEditor, ErrorBox, Input, Select, Spinner, labelCls, looksLikeJson } from '../../components/ui';
+
+// Light theme: the shared ui.tsx primitives are dark and owned elsewhere, so
+// this page overrides them per element (Tailwind v4 `!` wins over the base
+// classes). CodeBlock/CodeEditor stay dark on purpose.
+const cardCls = 'rounded-xl! border-zinc-200! bg-white! shadow-sm';
+const inputLight =
+  'bg-white! border-zinc-300! text-zinc-900! placeholder-zinc-400! focus:border-violet-500! focus:ring-violet-500!';
+const btnPrimaryLight = 'bg-violet-600! hover:bg-violet-700!';
+const btnSecondaryLight = 'bg-white! border-zinc-300! text-zinc-700! hover:bg-zinc-50!';
+const btnDangerLight = 'bg-red-100! border-red-200! text-red-700! hover:bg-red-200!';
+const btnGhostLight = 'text-zinc-600! hover:bg-zinc-100!';
+const lblCls = `${labelCls} text-zinc-500!`;
 
 const EMPTY_COL: TableColumn = { name: '', type: 'text', nullable: true };
 
@@ -92,6 +104,23 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
   const [savingCell, setSavingCell] = useState(false);
   // Enter and blur can both fire for one edit — dedupe the PATCH.
   const saveInFlight = useRef(false);
+
+  // Row detail: the row opened with the Detail button (JSON view).
+  const [detailRow, setDetailRow] = useState<Record<string, unknown> | null>(null);
+
+  // Live table: one WebSocket to /realtime/v1 subscribed to the selected
+  // table (same protocol as RealtimePage: {type:'subscribe', project, table}
+  // -> {type:'change', event, table, row, old_row}). Change events prepend
+  // to a short feed and refresh the rows (debounced ~800ms).
+  const [liveStatus, setLiveStatus] = useState<'off' | 'connecting' | 'live'>('off');
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveFeed, setLiveFeed] = useState<
+    { event: string; at: string; summary: string }[]
+  >([]);
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const liveRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadRowsRef = useRef<() => void>(() => {});
+  const apiKeyRef = useRef<string | null>(null);
 
   // Create-table form. NOTE: the backend auto-adds `id` (uuid) and
   // `created_at` columns and rejects a user column named `id`
@@ -373,7 +402,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
   const loadRows = useCallback(async () => {
     if (!selected) return;
     if (!apiKey) {
-      setRowsError('A project API key is required to read rows (SPEC: row reads use the api key). Paste it in the API Docs tab.');
+      setRowsError('A project API key is required to read rows (see API Docs tab).');
       return;
     }
     setRowsLoading(true);
@@ -400,6 +429,140 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
     }
   }, [ref, selected, apiKey, appliedSearch, filterCol, filterOp, filterVal, sortCol, sortDir, page]);
 
+  // Keep the latest loadRows / apiKey in refs so the live socket (which
+  // lives outside the render cycle) always refreshes with current filters.
+  useEffect(() => {
+    loadRowsRef.current = () => void loadRows();
+    apiKeyRef.current = apiKey;
+  });
+
+  // Live table: subscribe to the selected table over /realtime/v1.
+  // Fetches a fresh console JWT BEFORE opening the socket — a stale
+  // token would make the backend see role "anon" and reject the
+  // subscription (RLS). A null token means the session is really dead:
+  // show it and stay offline instead of subscribing anon.
+  useEffect(() => {
+    if (!selected) return;
+    setLiveFeed([]);
+    setLiveError(null);
+    setLiveStatus('connecting');
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let answered = false;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    const clearLiveTimeout = () => {
+      if (timeout !== null) {
+        clearTimeout(timeout);
+        timeout = null;
+      }
+    };
+    void (async () => {
+      const token = await getFreshConsoleToken();
+      if (cancelled) return;
+      if (!token) {
+        setLiveStatus('off');
+        setLiveError('Sesi login berakhir — silakan login ulang');
+        return;
+      }
+      const base = API_URL || window.location.origin;
+      try {
+        ws = new WebSocket(`${base.replace(/^http/, 'ws')}/realtime/v1`);
+      } catch {
+        setLiveStatus('off');
+        return;
+      }
+      liveWsRef.current = ws;
+      // Never sit on "Connecting…" forever: if the backend does not
+      // answer the subscribe within 10s, go offline with a retry hint.
+      timeout = setTimeout(() => {
+        if (answered) return;
+        setLiveStatus('off');
+        setLiveError('Live feed tidak merespons — coba Disconnect lalu Connect lagi');
+        ws?.close();
+      }, 10_000);
+      ws.onopen = () => {
+        // Same token rule as RealtimePage: without it the socket is "anon"
+        // and the backend rejects the subscription (RLS policy check).
+        ws!.send(
+          JSON.stringify({
+            type: 'subscribe',
+            project: ref,
+            table: selected,
+            token,
+          }),
+        );
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data as string) as {
+            type: string;
+            event?: string;
+            table?: string;
+            row?: Record<string, unknown> | null;
+            old_row?: Record<string, unknown> | null;
+          };
+          if (msg.type === 'subscribed') {
+            answered = true;
+            clearLiveTimeout();
+            setLiveStatus('live');
+            setLiveError(null);
+            return;
+          }
+          if (msg.type === 'error') {
+            answered = true;
+            clearLiveTimeout();
+            // A rejected subscription must never sit on "Connecting…":
+            // show the reason and go Offline so the user can retry.
+            setLiveStatus('off');
+            setLiveError(
+              `Live feed rejected: ${(msg as { error?: string }).error ?? 'unknown error'}`,
+            );
+            return;
+          }
+          if (msg.type === 'change' && msg.table === selected && msg.event) {
+            const data = msg.event === 'DELETE' ? msg.old_row : msg.row;
+            const summary = JSON.stringify(data ?? {});
+            setLiveFeed((prev) =>
+              [
+                {
+                  event: msg.event as string,
+                  at: new Date().toLocaleTimeString(),
+                  summary: summary.length > 120 ? `${summary.slice(0, 120)}…` : summary,
+                },
+                ...prev,
+              ].slice(0, 5),
+            );
+            // Refresh the rows once the burst settles (debounce ~800ms).
+            if (apiKeyRef.current) {
+              if (liveRefreshTimer.current) clearTimeout(liveRefreshTimer.current);
+              liveRefreshTimer.current = setTimeout(() => loadRowsRef.current(), 800);
+            }
+          }
+        } catch {
+          // Ignore a non-JSON message; the feed keeps working.
+        }
+      };
+      ws.onerror = () => {
+        clearLiveTimeout();
+        setLiveStatus('off');
+      };
+      ws.onclose = () => {
+        clearLiveTimeout();
+        if (liveWsRef.current === ws) {
+          liveWsRef.current = null;
+          setLiveStatus('off');
+        }
+      };
+    })();
+    return () => {
+      cancelled = true;
+      clearLiveTimeout();
+      if (liveRefreshTimer.current) clearTimeout(liveRefreshTimer.current);
+      ws?.close();
+      if (ws && liveWsRef.current === ws) liveWsRef.current = null;
+    };
+  }, [ref, selected]);
+
   // Reset the spreadsheet view when the selected table changes.
   useEffect(() => {
     if (!selected) return;
@@ -412,6 +575,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
     setFilterVal('');
     setSortCol('');
     setEditingCell(null);
+    setDetailRow(null);
   }, [selected]);
 
   useEffect(() => {
@@ -516,10 +680,11 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
     // SPEC: DELETE /api/v1/:ref/tables/:table?id=eq.<id> — assumes a column named `id`.
     const idVal = row['id'];
     if (idVal === undefined || idVal === null) {
-      setRowsError('This row has no `id` column value, so the SPEC delete filter (?id=eq.<id>) cannot target it.');
+      setRowsError('This row has no `id`, so it cannot be deleted.');
       return;
     }
     setDeletingId(String(idVal));
+    setDetailRow(null);
     try {
       await api(`/api/v1/${ref}/tables/${selectedTable.name}?id=eq.${encodeURIComponent(String(idVal))}`, {
         method: 'DELETE',
@@ -599,11 +764,11 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-6 lg:col-span-1">
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">Create table</h2>
+        <Card className={cardCls}>
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">Create table</h2>
           <form onSubmit={createTable} className="space-y-3">
             <div>
-              <label className={labelCls} htmlFor="table-name">Table name</label>
+              <label className={lblCls} htmlFor="table-name">Table name</label>
               <Input
                 id="table-name"
                 value={newName}
@@ -611,16 +776,16 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                 placeholder="e.g. posts"
                 pattern="[a-z0-9_]+"
                 title="Lowercase letters, digits and underscores only (SPEC identifier rule)"
-              />
+               className={inputLight} />
               <p className="mt-1 text-xs text-zinc-500">
-                The backend auto-adds <code className="font-mono">id</code> (uuid) and{' '}
-                <code className="font-mono">created_at</code> — do not add a column named{' '}
-                <code className="font-mono">id</code> (it is rejected as reserved).
+                <code className="font-mono">id</code> (uuid) and{' '}
+                <code className="font-mono">created_at</code> are auto-added — do not add{' '}
+                <code className="font-mono">id</code>.
               </p>
             </div>
             <div className="space-y-2">
               {columns.map((col, i) => (
-                <div key={i} className="space-y-1 rounded-md border border-zinc-800/80 p-2">
+                <div key={i} className="space-y-1 rounded-md border border-zinc-200 p-2">
                   <div className="flex flex-wrap gap-2">
                     <Input
                       value={col.name}
@@ -631,7 +796,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                       }}
                       placeholder="column name"
                       aria-label={`Column ${i + 1} name`}
-                      className="min-w-0 flex-1"
+                      className={`min-w-0 flex-1 ${inputLight}`}
                     />
                     <Select
                       value={col.type}
@@ -642,7 +807,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                         setColumns(next);
                       }}
                       aria-label={`Column ${i + 1} type`}
-                      className="w-32 shrink-0"
+                      className={`w-32 shrink-0 ${inputLight}`}
                     >
                       {typeOptions.map((t) => (
                         <option key={t} value={t}>{t}</option>
@@ -661,10 +826,10 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                         }}
                         aria-label={`Column ${i + 1} dimensions`}
                         title="Vector dimensions (1–2000)"
-                        className="w-20 shrink-0"
+                        className={`w-20 shrink-0 ${inputLight}`}
                       />
                     )}
-                    <label className="flex shrink-0 items-center gap-1 text-xs text-zinc-400" title="Nullable">
+                    <label className="flex shrink-0 items-center gap-1 text-xs text-zinc-500" title="Nullable">
                       <input
                         type="checkbox"
                         checked={col.nullable ?? true}
@@ -693,7 +858,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                             };
                         setColumns(next);
                       }}
-                    >
+                     className={btnSecondaryLight}>
                       {col.references ? 'FK ✓' : 'FK'}
                     </Button>
                     <Button
@@ -701,7 +866,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                       onClick={() => setColumns(columns.filter((_, j) => j !== i))}
                       disabled={columns.length <= 1}
                       aria-label={`Remove column ${i + 1}`}
-                    >
+                     className={btnGhostLight}>
                       ✕
                     </Button>
                   </div>
@@ -715,7 +880,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                           setColumns(next);
                         }}
                         aria-label={`Column ${i + 1} references table`}
-                        className="w-40"
+                        className={`w-40 ${inputLight}`}
                       >
                         <option value="">— target table —</option>
                         {tables.map((t) => (
@@ -731,7 +896,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                         }}
                         placeholder="target column (id)"
                         aria-label={`Column ${i + 1} references column`}
-                        className="w-32"
+                        className={`w-32 ${inputLight}`}
                       />
                       <Select
                         value={col.references.onDelete}
@@ -747,7 +912,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                           setColumns(next);
                         }}
                         aria-label={`Column ${i + 1} on delete`}
-                        className="w-32"
+                        className={`w-32 ${inputLight}`}
                       >
                         <option value="cascade">cascade</option>
                         <option value="set null">set null</option>
@@ -760,10 +925,10 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
               ))}
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="secondary" onClick={() => setColumns([...columns, { ...EMPTY_COL }])}>
+              <Button variant="secondary" onClick={() => setColumns([...columns, { ...EMPTY_COL }])} className={btnSecondaryLight}>
                 + Add column
               </Button>
-              <Button type="submit" disabled={creating || !newName.trim()}>
+              <Button type="submit" disabled={creating || !newName.trim()} className={btnPrimaryLight}>
                 {creating ? 'Creating…' : 'Create table'}
               </Button>
               <span className="text-xs text-zinc-500">{columns.length} column{columns.length === 1 ? '' : 's'} — no limit</span>
@@ -771,12 +936,12 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
           </form>
         </Card>
 
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">Tables</h2>
+        <Card className={cardCls}>
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">Tables</h2>
           {loading ? (
             <Spinner label="Loading tables…" />
           ) : tables.length === 0 ? (
-            <p className="text-sm text-zinc-400">No tables yet in this project.</p>
+            <p className="text-sm text-zinc-500">No tables yet in this project.</p>
           ) : (
             <ul className="space-y-1">
               {tables.map((t) => (
@@ -786,8 +951,8 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                     onClick={() => setSelected(t.name)}
                     className={`w-full rounded-md px-3 py-2 text-left text-sm ${
                       selected === t.name
-                        ? 'bg-emerald-950 text-emerald-200'
-                        : 'text-zinc-300 hover:bg-zinc-800'
+                        ? 'bg-violet-100 text-violet-700'
+                        : 'text-zinc-600 hover:bg-zinc-50'
                     }`}
                   >
                     <span className="font-mono">{t.name}</span>
@@ -802,21 +967,41 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
 
       <div className="space-y-6 lg:col-span-2">
         <ErrorBox error={error} />
+        {error && !loading && (
+          <Button variant="secondary" onClick={loadTables} className={btnSecondaryLight}>
+            Retry loading tables
+          </Button>
+        )}
         {!selectedTable ? (
-          <Card>
-            <p className="text-sm text-zinc-400">Select a table to view and insert rows.</p>
+          <Card className={cardCls}>
+            <p className="text-sm text-zinc-500">Select a table to view and insert rows.</p>
           </Card>
         ) : (
           <>
-            <Card>
+            <Card className={cardCls}>
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-zinc-100">
+                <h2 className="text-sm font-semibold text-zinc-900">
                   Rows in <span className="font-mono">{selectedTable.name}</span>
                   <span className="ml-2 text-xs font-normal text-zinc-500">{rowsCount} total</span>
                 </h2>
-                <Button variant="secondary" onClick={loadRows} disabled={rowsLoading}>
-                  Refresh
-                </Button>
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${
+                      liveStatus === 'live' ? 'bg-emerald-100 text-emerald-700' : 'bg-zinc-100 text-zinc-500'
+                    }`}
+                    title="WebSocket /realtime/v1 for this table"
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        liveStatus === 'live' ? 'animate-pulse bg-emerald-500' : 'bg-zinc-400'
+                      }`}
+                    />
+                    {liveStatus === 'live' ? 'Live' : liveStatus === 'connecting' ? 'Connecting…' : 'Offline'}
+                  </span>
+                  <Button variant="secondary" onClick={loadRows} disabled={rowsLoading} className={btnSecondaryLight}>
+                    Refresh
+                  </Button>
+                </span>
               </div>
               <p className="mb-3 text-xs text-zinc-500">
                 Columns:{' '}
@@ -829,17 +1014,17 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
               </p>
               <form onSubmit={applyFilters} className="mb-3 flex flex-wrap items-end gap-2">
                 <div>
-                  <label className={labelCls} htmlFor="rows-search">Search all columns</label>
+                  <label className={lblCls} htmlFor="rows-search">Search all columns</label>
                   <Input
                     id="rows-search"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="substring, server-side"
-                  />
+                   className={inputLight} />
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="rows-filter-col">Filter column</label>
-                  <Select id="rows-filter-col" value={filterCol} onChange={(e) => setFilterCol(e.target.value)}>
+                  <label className={lblCls} htmlFor="rows-filter-col">Filter column</label>
+                  <Select id="rows-filter-col" value={filterCol} onChange={(e) => setFilterCol(e.target.value)} className={inputLight}>
                     <option value="">— none —</option>
                     {['id', 'created_at', ...selectedTable.columns.map((c) => c.name)].map((c) => (
                       <option key={c} value={c}>{c}</option>
@@ -847,52 +1032,76 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                   </Select>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="rows-filter-op">Operator</label>
-                  <Select id="rows-filter-op" value={filterOp} onChange={(e) => setFilterOp(e.target.value)}>
+                  <label className={lblCls} htmlFor="rows-filter-op">Operator</label>
+                  <Select id="rows-filter-op" value={filterOp} onChange={(e) => setFilterOp(e.target.value)} className={inputLight}>
                     {['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'like'].map((o) => (
                       <option key={o} value={o}>{o}</option>
                     ))}
                   </Select>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="rows-filter-val">Filter value</label>
+                  <label className={lblCls} htmlFor="rows-filter-val">Filter value</label>
                   <Input
                     id="rows-filter-val"
                     value={filterVal}
                     onChange={(e) => setFilterVal(e.target.value)}
                     placeholder={filterOp === 'like' ? '%pattern%' : 'value'}
                     disabled={!filterCol}
-                  />
+                   className={inputLight} />
                 </div>
-                <Button type="submit" disabled={rowsLoading}>
+                <Button type="submit" disabled={rowsLoading} className={btnPrimaryLight}>
                   Apply filters
                 </Button>
-                <Button variant="secondary" onClick={clearFilters} disabled={rowsLoading}>
+                <Button variant="secondary" onClick={clearFilters} disabled={rowsLoading} className={btnSecondaryLight}>
                   Clear
                 </Button>
               </form>
               <p className="mb-3 text-xs text-zinc-500">
-                Search and filters run on the server (row-list endpoint). Click a column
-                header to sort; click a cell to edit it in place.
+                Search &amp; filters run on the server. Click a header to sort, a cell to edit.
               </p>
               <ErrorBox error={rowsError} />
+              <ErrorBox error={liveError} />
               <ErrorBox error={editError} />
+              {liveFeed.length > 0 && (
+                <ul className="mb-3 space-y-1">
+                  {liveFeed.map((f, i) => (
+                    <li
+                      key={`${f.at}-${i}`}
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs"
+                    >
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${
+                          f.event === 'INSERT'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : f.event === 'DELETE'
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {f.event}
+                      </span>
+                      <span className="text-zinc-500">{f.at}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-zinc-700">{f.summary}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {rowsLoading ? (
                 <Spinner label="Loading rows…" />
               ) : rows.length === 0 ? (
-                <p className="text-sm text-zinc-400">No rows match (page {page + 1}).</p>
+                <p className="text-sm text-zinc-500">No rows match (page {page + 1}).</p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <thead>
-                      <tr className="border-b border-zinc-800 text-xs uppercase text-zinc-500">
+                      <tr className="border-b border-zinc-200 text-xs uppercase text-zinc-500">
                         {Object.keys(rows[0]).map((k) => (
                           <th key={k} className="px-2 py-2 font-medium">
                             <button
                               type="button"
                               onClick={() => toggleSort(k)}
                               title={`Sort by ${k}`}
-                              className="hover:text-zinc-200"
+                              className="hover:text-zinc-700"
                             >
                               {k}
                               {sortCol === k ? (sortDir === 'asc' ? ' ▲' : ' ▼') : ''}
@@ -904,7 +1113,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                     </thead>
                     <tbody>
                       {rows.map((row, i) => (
-                        <tr key={i} className="border-b border-zinc-800/60">
+                        <tr key={i} className="border-b border-zinc-100">
                           {Object.keys(rows[0]).map((k) => {
                             const editable =
                               k !== 'id' &&
@@ -917,7 +1126,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                             return (
                               <td
                                 key={k}
-                                className="max-w-xs truncate px-2 py-2 font-mono text-xs text-zinc-300"
+                                className="max-w-xs truncate px-2 py-2 font-mono text-xs text-zinc-700"
                                 title={editable ? 'Click to edit' : undefined}
                                 onClick={() => {
                                   if (!editable) return;
@@ -940,7 +1149,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                                     onBlur={() => {
                                       if (editingCell) void saveCell(row, k, editValue);
                                     }}
-                                  />
+                                   className={inputLight} />
                                 ) : (
                                   cellDisplay(row[k])
                                 )}
@@ -948,24 +1157,34 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                             );
                           })}
                           <td className="px-2 py-2 text-right">
-                            <Button
-                              variant="danger"
-                              disabled={deletingId === String(row['id'] ?? '')}
-                              onClick={() => deleteRow(row)}
-                            >
-                              Delete
-                            </Button>
+                            <span className="inline-flex gap-2">
+                              <Button
+                                variant="secondary"
+                                onClick={() => setDetailRow(row)}
+                                className={btnSecondaryLight}
+                              >
+                                Detail
+                              </Button>
+                              <Button
+                                variant="danger"
+                                disabled={deletingId === String(row['id'] ?? '')}
+                                onClick={() => deleteRow(row)}
+                                className={btnDangerLight}
+                              >
+                                Delete
+                              </Button>
+                            </span>
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                  <div className="mt-3 flex items-center gap-2 text-xs text-zinc-400">
+                  <div className="mt-3 flex items-center gap-2 text-xs text-zinc-500">
                     <Button
                       variant="secondary"
                       disabled={page === 0 || rowsLoading}
                       onClick={() => setPage(page - 1)}
-                    >
+                     className={btnSecondaryLight}>
                       ← Prev
                     </Button>
                     <span>
@@ -975,28 +1194,39 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                       variant="secondary"
                       disabled={(page + 1) * PAGE_SIZE >= rowsCount || rowsLoading}
                       onClick={() => setPage(page + 1)}
-                    >
+                     className={btnSecondaryLight}>
                       Next →
                     </Button>
                   </div>
                 </div>
               )}
+              {detailRow !== null && (
+                <div className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Row detail</h3>
+                    <Button variant="ghost" onClick={() => setDetailRow(null)} className={btnGhostLight}>
+                      Close
+                    </Button>
+                  </div>
+                  <CodeBlock code={JSON.stringify(detailRow, null, 2)} lang="json" />
+                </div>
+              )}
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">
                 Schema — alter table <span className="font-mono">{selectedTable.name}</span>
               </h2>
               <ul className="mb-3 space-y-1">
                 {selectedTable.columns.map((c) => (
-                  <li key={c.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                    <span className="font-mono text-xs text-zinc-200">
+                  <li key={c.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                    <span className="font-mono text-xs text-zinc-700">
                       {c.name}: {c.type}
                       {c.nullable === false ? ' NOT NULL' : ''}
                       {c.references ? ` → ${c.references.table}.${c.references.column} (on delete ${c.references.onDelete})` : ''}
                     </span>
                     {c.name !== 'id' && c.name !== 'created_at' ? (
-                      <Button variant="danger" disabled={droppingCol === c.name} onClick={() => dropColumn(c.name)}>
+                      <Button variant="danger" disabled={droppingCol === c.name} onClick={() => dropColumn(c.name)} className={btnDangerLight}>
                         Drop
                       </Button>
                     ) : (
@@ -1007,12 +1237,12 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
               </ul>
               <form onSubmit={addColumn} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <label className={labelCls} htmlFor="add-col-name">New column</label>
-                  <Input id="add-col-name" value={addColName} onChange={(e) => setAddColName(e.target.value)} placeholder="column name" />
+                  <label className={lblCls} htmlFor="add-col-name">New column</label>
+                  <Input id="add-col-name" value={addColName} onChange={(e) => setAddColName(e.target.value)} placeholder="column name"  className={inputLight} />
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="add-col-type">Type</label>
-                  <Select id="add-col-type" value={addColType} onChange={(e) => setAddColType(e.target.value as TableColumn['type'])}>
+                  <label className={lblCls} htmlFor="add-col-type">Type</label>
+                  <Select id="add-col-type" value={addColType} onChange={(e) => setAddColType(e.target.value as TableColumn['type'])} className={inputLight}>
                     {typeOptions.map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
@@ -1020,23 +1250,23 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                 </div>
                 {addColType === 'vector' && (
                   <div>
-                    <label className={labelCls} htmlFor="add-col-dims">Dimensions</label>
-                    <Input id="add-col-dims" type="number" min={1} max={2000} value={addColDimensions} onChange={(e) => setAddColDimensions(Number(e.target.value) || 3)} />
+                    <label className={lblCls} htmlFor="add-col-dims">Dimensions</label>
+                    <Input id="add-col-dims" type="number" min={1} max={2000} value={addColDimensions} onChange={(e) => setAddColDimensions(Number(e.target.value) || 3)}  className={inputLight} />
                   </div>
                 )}
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={addColNullable} onChange={(e) => setAddColNullable(e.target.checked)} />
                   Nullable
                 </label>
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={addColFk} onChange={(e) => setAddColFk(e.target.checked)} />
                   Foreign key
                 </label>
                 {addColFk && (
                   <>
                     <div>
-                      <label className={labelCls} htmlFor="add-col-fk-table">References table</label>
-                      <Select id="add-col-fk-table" value={addColFkTable} onChange={(e) => setAddColFkTable(e.target.value)}>
+                      <label className={lblCls} htmlFor="add-col-fk-table">References table</label>
+                      <Select id="add-col-fk-table" value={addColFkTable} onChange={(e) => setAddColFkTable(e.target.value)} className={inputLight}>
                         <option value="">— target table —</option>
                         {tables.map((t) => (
                           <option key={t.name} value={t.name}>{t.name}</option>
@@ -1044,12 +1274,12 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                       </Select>
                     </div>
                     <div>
-                      <label className={labelCls} htmlFor="add-col-fk-col">References column</label>
-                      <Input id="add-col-fk-col" value={addColFkColumn} onChange={(e) => setAddColFkColumn(e.target.value)} placeholder="id" />
+                      <label className={lblCls} htmlFor="add-col-fk-col">References column</label>
+                      <Input id="add-col-fk-col" value={addColFkColumn} onChange={(e) => setAddColFkColumn(e.target.value)} placeholder="id"  className={inputLight} />
                     </div>
                     <div>
-                      <label className={labelCls} htmlFor="add-col-fk-del">On delete</label>
-                      <Select id="add-col-fk-del" value={addColFkOnDelete} onChange={(e) => setAddColFkOnDelete(e.target.value as 'cascade' | 'set null' | 'restrict')}>
+                      <label className={lblCls} htmlFor="add-col-fk-del">On delete</label>
+                      <Select id="add-col-fk-del" value={addColFkOnDelete} onChange={(e) => setAddColFkOnDelete(e.target.value as 'cascade' | 'set null' | 'restrict')} className={inputLight}>
                         <option value="cascade">cascade</option>
                         <option value="set null">set null</option>
                         <option value="restrict">restrict</option>
@@ -1057,91 +1287,83 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                     </div>
                   </>
                 )}
-                <Button type="submit" disabled={altering || !addColName.trim()}>
+                <Button type="submit" disabled={altering || !addColName.trim()} className={btnPrimaryLight}>
                   {altering ? 'Adding…' : 'Add column'}
                 </Button>
               </form>
               <ErrorBox error={alterError} />
-              <p className="mt-2 text-xs text-zinc-500">
-                Dropping <code className="font-mono">id</code> and <code className="font-mono">created_at</code> is
-                blocked by the backend — they are auto-added to every table.
-              </p>
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Row-level security</h2>
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">Row-level security</h2>
               <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-                Policies control what the <code className="font-mono">anon</code> key and signed-in
-                end-users (<code className="font-mono">authenticated</code>) may do. No policy =
-                open (anyone with a key can read/write). The project API key and console JWT always
-                bypass policies. A policy with a filter only allows rows whose column equals the
-                value.
+                No policy = open. The project API key and console JWT always bypass policies.
               </p>
               <ErrorBox error={policiesError} />
               {policies.length === 0 ? (
-                <p className="mb-3 text-sm text-zinc-400">No policies — this table is open.</p>
+                <p className="mb-3 text-sm text-zinc-500">No policies — this table is open.</p>
               ) : (
                 <ul className="mb-3 space-y-1">
                   {policies.map((p) => (
-                    <li key={p.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs text-zinc-200">
+                    <li key={p.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                      <span className="font-mono text-xs text-zinc-700">
                         {p.role} · {p.operation} · {p.allowed ? 'allow' : 'deny'}
                         {p.filter_column ? ` · ${p.filter_column}=${p.filter_value}` : ''}
                       </span>
-                      <Button variant="danger" onClick={() => deletePolicy(p.id)}>Delete</Button>
+                      <Button variant="danger" onClick={() => deletePolicy(p.id)} className={btnDangerLight}>Delete</Button>
                     </li>
                   ))}
                 </ul>
               )}
               <form onSubmit={savePolicy} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <label className={labelCls} htmlFor="policy-role">Role</label>
-                  <Select id="policy-role" value={policyRole} onChange={(e) => setPolicyRole(e.target.value as 'anon' | 'authenticated')}>
+                  <label className={lblCls} htmlFor="policy-role">Role</label>
+                  <Select id="policy-role" value={policyRole} onChange={(e) => setPolicyRole(e.target.value as 'anon' | 'authenticated')} className={inputLight}>
                     <option value="anon">anon</option>
                     <option value="authenticated">authenticated</option>
                   </Select>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="policy-op">Operation</label>
-                  <Select id="policy-op" value={policyOp} onChange={(e) => setPolicyOp(e.target.value as Policy['operation'])}>
+                  <label className={lblCls} htmlFor="policy-op">Operation</label>
+                  <Select id="policy-op" value={policyOp} onChange={(e) => setPolicyOp(e.target.value as Policy['operation'])} className={inputLight}>
                     {POLICY_OPERATIONS.map((o) => (
                       <option key={o} value={o}>{o}</option>
                     ))}
                   </Select>
                 </div>
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={policyAllowed} onChange={(e) => setPolicyAllowed(e.target.checked)} />
                   Allow
                 </label>
                 <div>
-                  <label className={labelCls} htmlFor="policy-filter-col">Filter column (optional)</label>
-                  <Input id="policy-filter-col" value={policyFilterCol} onChange={(e) => setPolicyFilterCol(e.target.value)} placeholder="e.g. published" />
+                  <label className={lblCls} htmlFor="policy-filter-col">Filter column (optional)</label>
+                  <Input id="policy-filter-col" value={policyFilterCol} onChange={(e) => setPolicyFilterCol(e.target.value)} placeholder="e.g. published"  className={inputLight} />
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="policy-filter-val">Filter value</label>
-                  <Input id="policy-filter-val" value={policyFilterVal} onChange={(e) => setPolicyFilterVal(e.target.value)} placeholder="e.g. true" />
+                  <label className={lblCls} htmlFor="policy-filter-val">Filter value</label>
+                  <Input id="policy-filter-val" value={policyFilterVal} onChange={(e) => setPolicyFilterVal(e.target.value)} placeholder="e.g. true"  className={inputLight} />
                 </div>
-                <Button type="submit" disabled={savingPolicy}>
+                <Button type="submit" disabled={savingPolicy} className={btnPrimaryLight}>
                   {savingPolicy ? 'Saving…' : 'Save policy'}
                 </Button>
               </form>
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Indexes</h2>
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">Indexes</h2>
               <ErrorBox error={indexesError} />
               {indexes.length === 0 ? (
-                <p className="mb-3 text-sm text-zinc-400">No indexes besides the primary key.</p>
+                <p className="mb-3 text-sm text-zinc-500">No indexes besides the primary key.</p>
               ) : (
                 <ul className="mb-3 space-y-1">
                   {indexes.map((ix) => (
-                    <li key={ix.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs text-zinc-200">
+                    <li key={ix.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                      <span className="font-mono text-xs text-zinc-700">
                         {ix.name} {ix.unique ? '· unique' : ''}
                         <span className="block text-zinc-500">{ix.definition}</span>
                       </span>
                       {ix.name !== `${selectedTable.name}_pkey` && (
-                        <Button variant="danger" onClick={() => dropIndex(ix.name)}>Drop</Button>
+                        <Button variant="danger" onClick={() => dropIndex(ix.name)} className={btnDangerLight}>Drop</Button>
                       )}
                     </li>
                   ))}
@@ -1149,10 +1371,10 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
               )}
               <form onSubmit={createIndex} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <span className={labelCls}>Columns</span>
+                  <span className={lblCls}>Columns</span>
                   <div className="flex flex-wrap gap-3 pt-1">
                     {['id', 'created_at', ...selectedTable.columns.map((c) => c.name)].map((c) => (
-                      <label key={c} className="flex items-center gap-1 text-xs text-zinc-300">
+                      <label key={c} className="flex items-center gap-1 text-xs text-zinc-600">
                         <input
                           type="checkbox"
                           checked={idxCols.includes(c)}
@@ -1166,63 +1388,61 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                   </div>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="idx-method">Method</label>
-                  <Select id="idx-method" value={idxMethod} onChange={(e) => setIdxMethod(e.target.value as 'btree' | 'hash' | 'gin')}>
+                  <label className={lblCls} htmlFor="idx-method">Method</label>
+                  <Select id="idx-method" value={idxMethod} onChange={(e) => setIdxMethod(e.target.value as 'btree' | 'hash' | 'gin')} className={inputLight}>
                     <option value="btree">btree</option>
                     <option value="hash">hash</option>
                     <option value="gin">gin</option>
                   </Select>
                 </div>
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={idxUnique} onChange={(e) => setIdxUnique(e.target.checked)} />
                   Unique
                 </label>
-                <Button type="submit" disabled={creatingIdx || idxCols.length === 0}>
+                <Button type="submit" disabled={creatingIdx || idxCols.length === 0} className={btnPrimaryLight}>
                   {creatingIdx ? 'Creating…' : 'Create index'}
                 </Button>
               </form>
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Triggers</h2>
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">Triggers</h2>
               <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-                A trigger runs a database function (returning{' '}
-                <code className="font-mono">trigger</code> — create one on the Database
-                Functions page) when rows change. The built-in realtime trigger (
+                Runs a database function when rows change. The realtime trigger (
                 <code className="font-mono">fb_notify_*</code>) is hidden here.
               </p>
               <ErrorBox error={triggersError} />
               {triggers.length === 0 ? (
-                <p className="mb-3 text-sm text-zinc-400">No triggers on this table.</p>
+                <p className="mb-3 text-sm text-zinc-500">No triggers on this table.</p>
               ) : (
                 <ul className="mb-3 space-y-1">
                   {triggers.map((t) => (
-                    <li key={t.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs text-zinc-200">
+                    <li key={t.name} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                      <span className="font-mono text-xs text-zinc-700">
                         {t.name} · {t.timing} {t.events.join(' OR ')} → {t.function_name}()
                       </span>
-                      <Button variant="danger" onClick={() => dropTrigger(t.name)}>Drop</Button>
+                      <Button variant="danger" onClick={() => dropTrigger(t.name)} className={btnDangerLight}>Drop</Button>
                     </li>
                   ))}
                 </ul>
               )}
               <form onSubmit={createTrigger} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <label className={labelCls} htmlFor="trg-name">Trigger name</label>
-                  <Input id="trg-name" value={trgName} onChange={(e) => setTrgName(e.target.value)} placeholder="trg_log_insert" />
+                  <label className={lblCls} htmlFor="trg-name">Trigger name</label>
+                  <Input id="trg-name" value={trgName} onChange={(e) => setTrgName(e.target.value)} placeholder="trg_log_insert"  className={inputLight} />
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="trg-timing">Timing</label>
-                  <Select id="trg-timing" value={trgTiming} onChange={(e) => setTrgTiming(e.target.value as 'BEFORE' | 'AFTER')}>
+                  <label className={lblCls} htmlFor="trg-timing">Timing</label>
+                  <Select id="trg-timing" value={trgTiming} onChange={(e) => setTrgTiming(e.target.value as 'BEFORE' | 'AFTER')} className={inputLight}>
                     <option value="AFTER">AFTER</option>
                     <option value="BEFORE">BEFORE</option>
                   </Select>
                 </div>
                 <div>
-                  <span className={labelCls}>Events</span>
+                  <span className={lblCls}>Events</span>
                   <div className="flex gap-3 pt-1">
                     {['INSERT', 'UPDATE', 'DELETE'].map((ev) => (
-                      <label key={ev} className="flex items-center gap-1 text-xs text-zinc-300">
+                      <label key={ev} className="flex items-center gap-1 text-xs text-zinc-600">
                         <input
                           type="checkbox"
                           checked={trgEvents.includes(ev)}
@@ -1236,8 +1456,8 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                   </div>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="trg-function">Function</label>
-                  <Select id="trg-function" value={trgFunction} onChange={(e) => setTrgFunction(e.target.value)}>
+                  <label className={lblCls} htmlFor="trg-function">Function</label>
+                  <Select id="trg-function" value={trgFunction} onChange={(e) => setTrgFunction(e.target.value)} className={inputLight}>
                     <option value="">— trigger function —</option>
                     {rpcFunctions
                       .filter((f) => f.returns === 'trigger')
@@ -1246,46 +1466,41 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                       ))}
                   </Select>
                 </div>
-                <Button type="submit" disabled={creatingTrg || !trgName.trim() || !trgFunction || trgEvents.length === 0}>
+                <Button type="submit" disabled={creatingTrg || !trgName.trim() || !trgFunction || trgEvents.length === 0} className={btnPrimaryLight}>
                   {creatingTrg ? 'Creating…' : 'Create trigger'}
                 </Button>
               </form>
               {rpcFunctions.filter((f) => f.returns === 'trigger').length === 0 && (
                 <p className="mt-2 text-xs text-zinc-500">
-                  No trigger functions exist yet — create one (returns{' '}
-                  <code className="font-mono">trigger</code>) on the Database Functions page.
+                  No trigger functions yet — create one on the Database Functions page.
                 </p>
               )}
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Column privileges</h2>
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">Column privileges</h2>
               <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-                Per-column read/write grants for <code className="font-mono">anon</code> and{' '}
-                <code className="font-mono">authenticated</code>. No entry means full access. A
-                denied read strips the column from SELECT results for that role; a denied
-                write rejects inserts/updates that include the column with a 400 naming it.
-                The project API key and console JWT always bypass these.
+                No entry = full access. The project API key and console JWT bypass these.
               </p>
               <ErrorBox error={colPrivsError} />
               {colPrivs.length === 0 ? (
-                <p className="mb-3 text-sm text-zinc-400">No column restrictions — all columns are open.</p>
+                <p className="mb-3 text-sm text-zinc-500">No column restrictions — all columns are open.</p>
               ) : (
                 <ul className="mb-3 space-y-1">
                   {colPrivs.map((p) => (
-                    <li key={p.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                      <span className="font-mono text-xs text-zinc-200">
+                    <li key={p.id} className="flex items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                      <span className="font-mono text-xs text-zinc-700">
                         {p.column_name} · {p.role} · read {p.can_read ? 'allow' : 'deny'} · write {p.can_write ? 'allow' : 'deny'}
                       </span>
-                      <Button variant="danger" onClick={() => deleteColPriv(p.id)}>Delete</Button>
+                      <Button variant="danger" onClick={() => deleteColPriv(p.id)} className={btnDangerLight}>Delete</Button>
                     </li>
                   ))}
                 </ul>
               )}
               <form onSubmit={saveColPriv} className="flex flex-wrap items-end gap-2">
                 <div>
-                  <label className={labelCls} htmlFor="priv-column">Column</label>
-                  <Select id="priv-column" value={privColumn} onChange={(e) => setPrivColumn(e.target.value)}>
+                  <label className={lblCls} htmlFor="priv-column">Column</label>
+                  <Select id="priv-column" value={privColumn} onChange={(e) => setPrivColumn(e.target.value)} className={inputLight}>
                     <option value="">— column —</option>
                     {['id', 'created_at', ...selectedTable.columns.map((c) => c.name)].map((c) => (
                       <option key={c} value={c}>{c}</option>
@@ -1293,37 +1508,37 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                   </Select>
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="priv-role">Role</label>
-                  <Select id="priv-role" value={privRole} onChange={(e) => setPrivRole(e.target.value as 'anon' | 'authenticated')}>
+                  <label className={lblCls} htmlFor="priv-role">Role</label>
+                  <Select id="priv-role" value={privRole} onChange={(e) => setPrivRole(e.target.value as 'anon' | 'authenticated')} className={inputLight}>
                     <option value="anon">anon</option>
                     <option value="authenticated">authenticated</option>
                   </Select>
                 </div>
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={privCanRead} onChange={(e) => setPrivCanRead(e.target.checked)} />
                   Can read
                 </label>
-                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600">
                   <input type="checkbox" checked={privCanWrite} onChange={(e) => setPrivCanWrite(e.target.checked)} />
                   Can write
                 </label>
-                <Button type="submit" disabled={savingPriv || !privColumn}>
+                <Button type="submit" disabled={savingPriv || !privColumn} className={btnPrimaryLight}>
                   {savingPriv ? 'Saving…' : 'Save privilege'}
                 </Button>
               </form>
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Insert row</h2>
+            <Card className={cardCls}>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">Insert row</h2>
               {!apiKey && (
-                <p className="mb-3 text-sm text-amber-300">
-                  A project API key is required to insert rows. Paste it in the API Docs tab.
+                <p className="mb-3 text-sm text-amber-700">
+                  Needs a project API key (API Docs tab).
                 </p>
               )}
               <form onSubmit={insertRow} className="space-y-3">
                 {selectedTable.columns.map((col) => (
                   <div key={col.name}>
-                    <label className={labelCls} htmlFor={`row-${col.name}`}>
+                    <label className={lblCls} htmlFor={`row-${col.name}`}>
                       {col.name} <span className="text-zinc-500 normal-case">({col.type}{col.nullable === false ? ', required' : ''})</span>
                     </label>
                     {col.type === 'boolean' ? (
@@ -1331,7 +1546,7 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                         id={`row-${col.name}`}
                         value={rowValues[col.name] ?? ''}
                         onChange={(e) => setRowValues({ ...rowValues, [col.name]: e.target.value })}
-                      >
+                       className={inputLight}>
                         <option value="">— null —</option>
                         <option value="true">true</option>
                         <option value="false">false</option>
@@ -1354,12 +1569,12 @@ export default function TablesTab({ ref, apiKey }: { ref: string; apiKey: string
                         value={rowValues[col.name] ?? ''}
                         onChange={(e) => setRowValues({ ...rowValues, [col.name]: e.target.value })}
                         placeholder={col.type === 'timestamp' ? '2026-01-01T00:00:00Z' : ''}
-                      />
+                       className={inputLight} />
                     )}
                   </div>
                 ))}
                 <ErrorBox error={insertError} />
-                <Button type="submit" disabled={inserting || !apiKey}>
+                <Button type="submit" disabled={inserting || !apiKey} className={btnPrimaryLight}>
                   {inserting ? 'Inserting…' : 'Insert row'}
                 </Button>
               </form>

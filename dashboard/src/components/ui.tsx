@@ -1,20 +1,28 @@
 import { useRef, useState, type ReactNode, type ButtonHTMLAttributes, type InputHTMLAttributes, type TextareaHTMLAttributes, type SelectHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 
-// Small shared UI primitives — dark-neutral professional styling.
+// Small shared UI primitives — light content theme (code blocks stay dark).
 
 export const btnPrimary =
-  'inline-flex items-center justify-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-2 rounded-md bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-50 disabled:cursor-not-allowed';
 export const btnSecondary =
-  'inline-flex items-center justify-center gap-2 rounded-md border border-zinc-700 bg-zinc-800 px-4 py-2 text-sm font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-2 rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 disabled:cursor-not-allowed';
 export const btnDanger =
-  'inline-flex items-center justify-center gap-2 rounded-md border border-red-900 bg-red-950 px-3 py-1.5 text-sm font-medium text-red-300 hover:bg-red-900 disabled:opacity-50 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed';
 export const btnGhost =
-  'inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-50';
+export const btnGhostDark =
+  'inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-zinc-300 hover:bg-white/10 disabled:opacity-50';
 export const inputCls =
-  'w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500';
-export const labelCls = 'block text-xs font-medium uppercase tracking-wide text-zinc-400 mb-1';
+  'w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder-zinc-400 outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500';
+export const inputClsDark =
+  'w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500';
+export const labelCls = 'block text-xs font-medium uppercase tracking-wide text-zinc-500 mb-1';
+export const labelClsDark = 'block text-xs font-medium uppercase tracking-wide text-zinc-400 mb-1';
 
-export function Button(props: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' }) {
+// Login page stays dark: pass tone="dark" to use the dark input/card.
+export type Tone = 'light' | 'dark';
+
+export function Button(props: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'ghostDark' }) {
   const { variant = 'primary', className = '', ...rest } = props;
   const base =
     variant === 'primary'
@@ -23,32 +31,39 @@ export function Button(props: ButtonHTMLAttributes<HTMLButtonElement> & { varian
         ? btnSecondary
         : variant === 'danger'
           ? btnDanger
-          : btnGhost;
+          : variant === 'ghostDark'
+            ? btnGhostDark
+            : btnGhost;
   return <button type="button" className={`${base} ${className}`} {...rest} />;
 }
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`${inputCls} ${props.className ?? ''}`} />;
+export function Input(props: InputHTMLAttributes<HTMLInputElement> & { tone?: Tone }) {
+  const { tone = 'light', ...rest } = props;
+  return <input {...rest} className={`${tone === 'dark' ? inputClsDark : inputCls} ${props.className ?? ''}`} />;
 }
 
-export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...props} className={`${inputCls} font-mono ${props.className ?? ''}`} />;
+export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement> & { tone?: Tone }) {
+  const { tone = 'light', ...rest } = props;
+  return <textarea {...rest} className={`${tone === 'dark' ? inputClsDark : inputCls} font-mono ${props.className ?? ''}`} />;
 }
 
-export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={`${inputCls} ${props.className ?? ''}`} />;
+export function Select(props: SelectHTMLAttributes<HTMLSelectElement> & { tone?: Tone }) {
+  const { tone = 'light', ...rest } = props;
+  return <select {...rest} className={`${tone === 'dark' ? inputClsDark : inputCls} ${props.className ?? ''}`} />;
 }
 
-export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={`rounded-lg border border-zinc-800 bg-zinc-900/60 p-5 ${className}`}>{children}</div>
+export function Card({ children, className = '', tone = 'light' }: { children: ReactNode; className?: string; tone?: Tone }) {
+  return tone === 'dark' ? (
+    <div className={`rounded-xl border border-zinc-800 bg-zinc-900 p-5 ${className}`}>{children}</div>
+  ) : (
+    <div className={`rounded-xl border border-zinc-200 bg-white p-5 shadow-sm ${className}`}>{children}</div>
   );
 }
 
 export function Spinner({ label = 'Loading…' }: { label?: string }) {
   return (
-    <div className="flex items-center gap-2 text-sm text-zinc-400">
-      <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-zinc-600 border-t-emerald-500" />
+    <div className="flex items-center gap-2 text-sm text-zinc-500">
+      <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-zinc-300 border-t-violet-600" />
       {label}
     </div>
   );
@@ -58,7 +73,7 @@ export function ErrorBox({ error }: { error: Error | string | null | undefined }
   if (!error) return null;
   const message = typeof error === 'string' ? error : error.message;
   return (
-    <div className="rounded-md border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-300">
+    <div className="rounded-md border border-red-200 bg-red-100 px-3 py-2 text-sm text-red-700">
       <span className="font-medium">Error: </span>
       <span className="font-mono break-all">{message}</span>
     </div>
@@ -378,7 +393,7 @@ export function CodeEditor({
     // index.html (seluruh dashboard) — ini lapis pertahanan per-komponen.
     <div
       translate="no"
-      className={`notranslate overflow-hidden rounded-md border border-zinc-700 bg-[#0a0a0c] focus-within:border-emerald-500 focus-within:ring-1 focus-within:ring-emerald-500 ${className}`}
+      className={`notranslate overflow-hidden rounded-md border border-zinc-700 bg-[#0a0a0c] focus-within:border-violet-500 focus-within:ring-1 focus-within:ring-violet-500 ${className}`}
     >
       <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-1">
         <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">{label}</span>
@@ -451,7 +466,7 @@ export function CodeEditor({
               autoCorrect="off"
               placeholder={placeholder}
               disabled={disabled}
-              className={`absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent py-3 pr-4 pl-3 whitespace-pre text-zinc-200 caret-white outline-none placeholder:text-zinc-500 selection:bg-emerald-500/30 ${CODE_FONT_CLS}`}
+              className={`absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent py-3 pr-4 pl-3 whitespace-pre text-zinc-200 caret-white outline-none placeholder:text-zinc-500 selection:bg-violet-500/30 ${CODE_FONT_CLS}`}
               style={{ tabSize: 2 }}
             />
           </div>
@@ -465,8 +480,8 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   return (
     <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h1 className="text-2xl font-semibold text-zinc-50">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-zinc-400">{subtitle}</p>}
+        <h1 className="text-2xl font-semibold text-zinc-900">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-zinc-500">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>

@@ -86,24 +86,21 @@ export default function Projects() {
       />
 
       {created && (
-        <Card className="mb-6 border-emerald-800 bg-emerald-950/30">
+        <Card className="mb-6 border-emerald-200 bg-emerald-50">
           <div className="flex items-start justify-between gap-2">
-            <h2 className="text-base font-semibold text-emerald-300">
+            <h2 className="text-base font-semibold text-emerald-700">
               Project created — save your service key now
             </h2>
             <Button variant="ghost" onClick={() => setCreated(null)}>
               Dismiss
             </Button>
           </div>
-          <div className="mt-3 rounded-md border border-amber-900 bg-amber-950/50 px-3 py-2 text-xs leading-relaxed text-amber-300">
-            <strong>Service key (API key) — shown in full only this once.</strong> Copy it now
-            and store it somewhere safe. Once you leave this page it will only ever appear
-            masked on the project&apos;s API Keys page. The anon key below stays masked too —
-            reveal it when you need it.
+          <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-700">
+            <strong>Shown in full only once.</strong> Copy it now and store it somewhere safe.
           </div>
           <div className="mt-4 space-y-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-zinc-400">Project URL</span>
+              <span className="text-zinc-500">Project URL</span>
               <span className="flex items-center gap-1">
                 <code className="rounded bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 break-all">
                   {`${API_URL || window.location.origin}/api/v1/${created.ref}`}
@@ -112,21 +109,21 @@ export default function Projects() {
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-zinc-400">Ref</span>
+              <span className="text-zinc-500">Ref</span>
               <span className="flex items-center gap-1">
                 <code className="rounded bg-zinc-950 px-2 py-1 font-mono text-zinc-100">{created.ref}</code>
                 <CopyButton text={created.ref} />
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-zinc-400">Service key (API key)</span>
+              <span className="text-zinc-500">Service key (API key)</span>
               <span className="flex items-center gap-1">
                 <code className="rounded bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 break-all">{created.apiKey}</code>
                 <CopyButton text={created.apiKey} />
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-zinc-400">Anon key</span>
+              <span className="text-zinc-500">Anon key</span>
               <span className="flex items-center gap-1">
                 <code className="rounded bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 break-all">
                   {revealedAnon ? created.anonKey : maskSecret(created.anonKey)}
@@ -149,7 +146,7 @@ export default function Projects() {
 
       <div className="mb-6 max-w-md">
         <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">Create project</h2>
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">Create project</h2>
           <form onSubmit={create} className="space-y-3">
             <Input
               value={name}
@@ -161,12 +158,6 @@ export default function Projects() {
               {creating ? 'Creating…' : 'Create project'}
             </Button>
           </form>
-          <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-            The service key is shown in full only once, right after creation. This dashboard
-            saves both keys in your browser (localStorage) so the Tables, Storage and Functions
-            tabs can use them — you can view them again (masked) any time on the project&apos;s
-            API Keys page.
-          </p>
         </Card>
       </div>
 
@@ -176,9 +167,8 @@ export default function Projects() {
         <Spinner label="Loading projects…" />
       ) : projects.length === 0 ? (
         <Card>
-          <p className="text-sm text-zinc-400">
-            No projects yet. Create your first project above — it will get a Postgres schema
-            (<code className="font-mono text-zinc-200">p_&lt;ref&gt;</code>) and its own keys.
+          <p className="text-sm text-zinc-500">
+            No projects yet. Create your first project above.
           </p>
         </Card>
       ) : (
@@ -189,12 +179,12 @@ export default function Projects() {
               <Card key={p.id ?? p.ref} className="flex flex-col">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-base font-semibold text-zinc-50">{p.name}</h2>
-                    <p className="mt-0.5 font-mono text-xs text-zinc-400">{p.ref}</p>
+                    <h2 className="text-base font-semibold text-zinc-900">{p.name}</h2>
+                    <p className="mt-0.5 font-mono text-xs text-zinc-500">{p.ref}</p>
                   </div>
                   <span
                     className={`rounded-full px-2 py-0.5 text-xs ${
-                      keys ? 'bg-emerald-950 text-emerald-300' : 'bg-amber-950 text-amber-300'
+                      keys ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
                     }`}
                     title={keys ? 'API key saved in this browser' : 'API key not saved in this browser — paste it in the project detail page'}
                   >
@@ -226,10 +216,7 @@ export default function Projects() {
                   )}
                 </div>
                 {!keys && (
-                  <p className="mt-3 text-xs text-zinc-500">
-                    No key saved in this browser. Open the project — the API Keys page fetches
-                    the keys from the server, or paste them in Project Settings.
-                  </p>
+                  <p className="mt-3 text-xs text-zinc-500">No key saved in this browser.</p>
                 )}
               </Card>
             );
@@ -238,7 +225,7 @@ export default function Projects() {
       )}
 
       <div className="mt-8">
-        <h3 className="mb-2 text-sm font-semibold text-zinc-200">API reference</h3>
+        <h3 className="mb-2 text-sm font-semibold text-zinc-800">API reference</h3>
         <CodeBlock
           code={`# List projects (console JWT)
 curl -H "Authorization: Bearer <CONSOLE_JWT>" http://localhost:3000/projects

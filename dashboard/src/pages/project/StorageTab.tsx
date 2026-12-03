@@ -1,9 +1,28 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { api, API_URL, type Bucket, type SignedUrl, type StorageFile, type StoragePolicy } from '../../lib/api';
 import { Button, Card, CodeBlock, ErrorBox, Input, Spinner, labelCls } from '../../components/ui';
 
 const CHUNKED_THRESHOLD = 1024 * 1024; // files over 1 MB upload via the resumable chunked path
 const CHUNK_SIZE = 1024 * 1024; // 1 MB chunks
+const PREVIEW_LINES = 20;
+
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'];
+const TEXT_EXTS = ['txt', 'md', 'json', 'log', 'csv', 'xml', 'html', 'css', 'js', 'ts', 'sql'];
+
+function extOf(name: string): string {
+  const i = name.lastIndexOf('.');
+  return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
+}
+
+function isImageFile(f: StorageFile): boolean {
+  if (f.mime?.startsWith('image/')) return true;
+  return IMAGE_EXTS.includes(extOf(f.path ?? f.name ?? ''));
+}
+
+function isTextFile(f: StorageFile): boolean {
+  if (f.mime?.startsWith('text/') || f.mime === 'application/json') return true;
+  return TEXT_EXTS.includes(extOf(f.path ?? f.name ?? ''));
+}
 
 export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: string | null }) {
   const [buckets, setBuckets] = useState<Bucket[]>([]);
@@ -35,7 +54,18 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
   const [signedExpiry, setSignedExpiry] = useState('3600');
   const [transformWidth, setTransformWidth] = useState('');
   const [transformFormat, setTransformFormat] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [preview, setPreview] = useState<{ name: string; kind: 'image' | 'text'; url?: string } | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  const selectedBucket = buckets.find((b) => b.name === selected) ?? null;
+
+  function publicUrl(name: string, qs = ''): string {
+    return `${API_URL}/storage/v1/${ref}/buckets/${selected}/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`;
+  }
 
   async function deleteFile(name: string) {
     if (!selected || !apiKey) return;
@@ -146,20 +176,71 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
     }
   }
 
+  /** Create a signed URL and return it (also cached for thumbnails). */
+  async function getSignedUrl(name: string): Promise<SignedUrl> {
+    if (!selected || !apiKey) throw new Error('A project API key is required.');
+    const res = await api<SignedUrl>(
+      `/storage/v1/${ref}/buckets/${selected}/signed-url`,
+      { method: 'POST', apiKey, console: false, body: { path: name, expires_in: Number(signedExpiry) || 3600 } },
+    );
+    setSignedUrls((prev) => ({ ...prev, [name]: res }));
+    return res;
+  }
+
   async function createSignedUrl(name: string) {
     if (!selected || !apiKey) return;
     setSigningFile(name);
     setFilesError(null);
     try {
-      const res = await api<SignedUrl>(
-        `/storage/v1/${ref}/buckets/${selected}/signed-url`,
-        { method: 'POST', apiKey, console: false, body: { path: name, expires_in: Number(signedExpiry) || 3600 } },
-      );
-      setSignedUrls((prev) => ({ ...prev, [name]: res }));
+      await getSignedUrl(name);
     } catch (err) {
       setFilesError(err instanceof Error ? err.message : 'Failed to create signed URL');
     } finally {
       setSigningFile(null);
+    }
+  }
+
+  /** Preview a file: image via <img>, text as the first ~20 lines. */
+  async function previewFile(f: StorageFile) {
+    const name = f.path ?? f.name ?? '';
+    setPreviewError(null);
+    setPreviewText(null);
+    if (!isImageFile(f) && !isTextFile(f)) {
+      setPreviewError('Preview is available for images and text files only.');
+      return;
+    }
+    // A fetchable URL: signed URL when we have an API key, public URL
+    // otherwise (works only for public buckets).
+    let url: string | null = null;
+    if (apiKey) {
+      try {
+        const s = await getSignedUrl(name);
+        url = `${API_URL}${s.signed_url}`;
+      } catch (err) {
+        setPreviewError(err instanceof Error ? err.message : 'Failed to create signed URL');
+        return;
+      }
+    } else if (selectedBucket?.public) {
+      url = publicUrl(name);
+    } else {
+      setPreviewError('A project API key is required to preview (private bucket).');
+      return;
+    }
+    if (isImageFile(f)) {
+      setPreview({ name, kind: 'image', url: url ?? undefined });
+      return;
+    }
+    setPreviewLoading(true);
+    setPreview({ name, kind: 'text' });
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Preview failed (${res.status})`);
+      const text = await res.text();
+      setPreviewText(text.split('\n').slice(0, PREVIEW_LINES).join('\n'));
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Failed to load preview');
+    } finally {
+      setPreviewLoading(false);
     }
   }
 
@@ -235,10 +316,9 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
     }
   }
 
-  async function upload(e: FormEvent) {
-    e.preventDefault();
-    const file = fileInput.current?.files?.[0];
-    if (!file || !selected) return;
+  /** Single-file upload through the existing flow (>1 MB = resumable). */
+  async function uploadFile(file: File) {
+    if (!selected) return;
     if (!apiKey) {
       setFilesError('A project API key is required to upload (SPEC: upload uses the api key). Paste it in the API Docs tab.');
       return;
@@ -271,17 +351,37 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
     }
   }
 
+  async function upload(e: FormEvent) {
+    e.preventDefault();
+    const file = fileInput.current?.files?.[0];
+    if (!file || !selected) return;
+    await uploadFile(file);
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragOver(false);
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length === 0 || !selected) return;
+    // Sequential uploads through the same flow as the file picker.
+    void (async () => {
+      for (const file of dropped) {
+        await uploadFile(file);
+      }
+    })();
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="space-y-6 lg:col-span-1">
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">Create bucket</h2>
+        <Card className="border-zinc-200 bg-white shadow-sm">
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">Create bucket</h2>
           <form onSubmit={createBucket} className="space-y-3">
             <div>
               <label className={labelCls} htmlFor="bucket-name">Bucket name</label>
-              <Input id="bucket-name" value={bucketName} onChange={(e) => setBucketName(e.target.value)} placeholder="e.g. avatars" />
+              <Input id="bucket-name" value={bucketName} onChange={(e) => setBucketName(e.target.value)} placeholder="e.g. avatars" className="bg-white border-zinc-300 text-zinc-900" />
             </div>
-            <label className="flex items-center gap-2 text-sm text-zinc-300">
+            <label className="flex items-center gap-2 text-sm text-zinc-700">
               <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
               Public bucket (download without a key)
             </label>
@@ -291,12 +391,12 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
           </form>
         </Card>
 
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold text-zinc-100">Buckets</h2>
+        <Card className="border-zinc-200 bg-white shadow-sm">
+          <h2 className="mb-3 text-sm font-semibold text-zinc-900">Buckets</h2>
           {loading ? (
             <Spinner label="Loading buckets…" />
           ) : buckets.length === 0 ? (
-            <p className="text-sm text-zinc-400">No buckets yet in this project.</p>
+            <p className="text-sm text-zinc-500">No buckets yet in this project.</p>
           ) : (
             <ul className="space-y-1">
               {buckets.map((b) => (
@@ -305,11 +405,11 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                     type="button"
                     onClick={() => setSelected(b.name)}
                     className={`w-full rounded-md px-3 py-2 text-left text-sm ${
-                      selected === b.name ? 'bg-emerald-950 text-emerald-200' : 'text-zinc-300 hover:bg-zinc-800'
+                      selected === b.name ? 'bg-violet-100 text-violet-700' : 'text-zinc-700 hover:bg-zinc-50'
                     }`}
                   >
                     <span className="font-mono">{b.name}</span>
-                    <span className="ml-2 rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+                    <span className="ml-2 rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-500">
                       {b.public ? 'public' : 'private'}
                     </span>
                   </button>
@@ -323,43 +423,52 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
       <div className="lg:col-span-2">
         <ErrorBox error={error} />
         {!selected ? (
-          <Card>
-            <p className="text-sm text-zinc-400">Select a bucket to browse and upload files.</p>
+          <Card className="border-zinc-200 bg-white shadow-sm">
+            <p className="text-sm text-zinc-500">Select a bucket to browse and upload files.</p>
           </Card>
         ) : (
           <div className="space-y-6">
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">
+            <Card className="border-zinc-200 bg-white shadow-sm">
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">
                 Upload to <span className="font-mono">{selected}</span>
               </h2>
               {!apiKey && (
-                <p className="mb-3 text-sm text-amber-300">
+                <p className="mb-3 text-sm text-amber-700">
                   A project API key is required to upload. Paste it in the API Docs tab.
                 </p>
               )}
-              <form onSubmit={upload} className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInput}
-                  type="file"
-                  className="text-sm text-zinc-300 file:mr-3 file:rounded-md file:border file:border-zinc-700 file:bg-zinc-800 file:px-3 file:py-1.5 file:text-sm file:text-zinc-100"
-                />
-                <Button type="submit" disabled={uploading || !apiKey}>
-                  {uploading ? 'Uploading…' : 'Upload'}
-                </Button>
-              </form>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDrop}
+                className={`rounded-xl border-2 border-dashed p-4 ${
+                  dragOver ? 'border-violet-500 bg-violet-50' : 'border-zinc-300 bg-zinc-50'
+                }`}
+              >
+                <form onSubmit={upload} className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    className="text-sm text-zinc-700 file:mr-3 file:rounded-md file:border file:border-zinc-300 file:bg-white file:px-3 file:py-1.5 file:text-sm file:text-zinc-700"
+                  />
+                  <Button type="submit" disabled={uploading || !apiKey}>
+                    {uploading ? 'Uploading…' : 'Upload'}
+                  </Button>
+                </form>
+                <p className="mt-2 text-xs text-zinc-500">Drop files here to upload.</p>
+              </div>
               {uploadProgress !== null && (
                 <div className="mt-3">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
-                    <div className="h-full bg-emerald-500 transition-all" style={{ width: `${uploadProgress}%` }} />
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200">
+                    <div className="h-full bg-violet-600 transition-all" style={{ width: `${uploadProgress}%` }} />
                   </div>
-                  <p className="mt-1 text-xs text-zinc-400">Resumable upload: {uploadProgress}% (chunks of 1 MB)</p>
+                  <p className="mt-1 text-xs text-zinc-500">Resumable upload: {uploadProgress}% (chunks of 1 MB)</p>
                 </div>
               )}
-              <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                Files over 1 MB upload through the resumable chunked path (init → chunks →
-                complete) with real per-chunk progress; smaller files use a single multipart
-                upload.
-              </p>
+              <p className="mt-3 text-xs text-zinc-500">Files over 1 MB use resumable chunked upload.</p>
               {uploadResult !== null && (
                 <div className="mt-3">
                   <CodeBlock code={JSON.stringify(uploadResult, null, 2)} lang="json" title="Upload result" />
@@ -367,9 +476,32 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
               )}
             </Card>
 
-            <Card>
+            {preview && (
+              <Card className="border-zinc-200 bg-white shadow-sm">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h2 className="min-w-0 truncate text-sm font-semibold text-zinc-900">
+                    Preview · <span className="font-mono">{preview.name}</span>
+                  </h2>
+                  <Button variant="secondary" onClick={() => setPreview(null)}>
+                    Close
+                  </Button>
+                </div>
+                <ErrorBox error={previewError} />
+                {preview.kind === 'image' && preview.url && (
+                  <img src={preview.url} alt={preview.name} className="max-h-96 w-full rounded-md border border-zinc-200 bg-zinc-100 object-contain" />
+                )}
+                {preview.kind === 'text' &&
+                  (previewLoading ? (
+                    <Spinner label="Loading preview…" />
+                  ) : (
+                    <CodeBlock code={previewText ?? ''} lang="text" title={`First ${PREVIEW_LINES} lines`} />
+                  ))}
+              </Card>
+            )}
+
+            <Card className="border-zinc-200 bg-white shadow-sm">
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-zinc-100">
+                <h2 className="text-sm font-semibold text-zinc-900">
                   Files in <span className="font-mono">{selected}</span>
                 </h2>
                 <Button variant="secondary" onClick={loadFiles} disabled={filesLoading}>
@@ -377,15 +509,15 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                 </Button>
               </div>
               <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-4">
-                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name…" />
-                <Input value={mimeFilter} onChange={(e) => setMimeFilter(e.target.value)} placeholder="MIME, e.g. image/png" />
-                <Input value={minSize} onChange={(e) => setMinSize(e.target.value)} placeholder="Min size (bytes)" inputMode="numeric" />
-                <Input value={maxSize} onChange={(e) => setMaxSize(e.target.value)} placeholder="Max size (bytes)" inputMode="numeric" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name…" className="bg-white border-zinc-300 text-zinc-900" />
+                <Input value={mimeFilter} onChange={(e) => setMimeFilter(e.target.value)} placeholder="MIME, e.g. image/png" className="bg-white border-zinc-300 text-zinc-900" />
+                <Input value={minSize} onChange={(e) => setMinSize(e.target.value)} placeholder="Min size (bytes)" inputMode="numeric" className="bg-white border-zinc-300 text-zinc-900" />
+                <Input value={maxSize} onChange={(e) => setMaxSize(e.target.value)} placeholder="Max size (bytes)" inputMode="numeric" className="bg-white border-zinc-300 text-zinc-900" />
               </div>
-              <div className="mb-3 flex flex-wrap items-end gap-2 rounded-md border border-zinc-800 bg-zinc-950 p-3">
+              <div className="mb-3 flex flex-wrap items-end gap-2 rounded-md border border-zinc-200 bg-zinc-50 p-3">
                 <div>
                   <label className={labelCls} htmlFor="tf-width">Image width (px)</label>
-                  <Input id="tf-width" value={transformWidth} onChange={(e) => setTransformWidth(e.target.value)} placeholder="e.g. 200" inputMode="numeric" />
+                  <Input id="tf-width" value={transformWidth} onChange={(e) => setTransformWidth(e.target.value)} placeholder="e.g. 200" inputMode="numeric" className="bg-white border-zinc-300 text-zinc-900" />
                 </div>
                 <div>
                   <label className={labelCls} htmlFor="tf-format">Image format</label>
@@ -393,7 +525,7 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                     id="tf-format"
                     value={transformFormat}
                     onChange={(e) => setTransformFormat(e.target.value)}
-                    className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100"
+                    className="rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900"
                   >
                     <option value="">Original</option>
                     <option value="webp">webp</option>
@@ -403,45 +535,73 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                 </div>
                 <div>
                   <label className={labelCls} htmlFor="signed-expiry">Signed URL expiry (seconds)</label>
-                  <Input id="signed-expiry" value={signedExpiry} onChange={(e) => setSignedExpiry(e.target.value)} placeholder="3600" inputMode="numeric" />
+                  <Input id="signed-expiry" value={signedExpiry} onChange={(e) => setSignedExpiry(e.target.value)} placeholder="3600" inputMode="numeric" className="bg-white border-zinc-300 text-zinc-900" />
                 </div>
-                <p className="text-xs text-zinc-500">
-                  Applies to image downloads below (resize via sharp, cached server-side).
-                </p>
               </div>
               <ErrorBox error={filesError} />
               {filesLoading ? (
                 <Spinner label="Loading files…" />
               ) : files.length === 0 ? (
-                <p className="text-sm text-zinc-400">No files in this bucket yet.</p>
+                <p className="text-sm text-zinc-500">No files in this bucket yet.</p>
               ) : (
-                <ul className="divide-y divide-zinc-800">
+                <ul className="divide-y divide-zinc-100">
                   {files.map((f) => {
                     const name = f.path ?? f.name ?? 'file';
                     const tf = new URLSearchParams();
                     if (transformWidth.trim()) tf.set('width', transformWidth.trim());
                     if (transformFormat) tf.set('format', transformFormat);
                     const tfQs = tf.toString();
-                    const url = `${API_URL}/storage/v1/${ref}/buckets/${selected}/${encodeURIComponent(name)}${tfQs ? `?${tfQs}` : ''}`;
+                    const url = publicUrl(name, tfQs);
                     const sizeKb = f.size !== undefined ? (Number(f.size) / 1024).toFixed(1) : null;
                     const signed = signedUrls[name];
+                    const isImg = isImageFile(f);
+                    const isTxt = isTextFile(f);
+                    // Thumbnail: public URL for public buckets, signed URL
+                    // once one exists for private buckets.
+                    const thumbSrc = isImg
+                      ? selectedBucket?.public
+                        ? publicUrl(name)
+                        : signed
+                          ? `${API_URL}${signed.signed_url}`
+                          : null
+                      : null;
                     return (
                       <li key={f.id ?? name} className="flex flex-col gap-2 py-2">
                         <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="truncate font-mono text-sm text-zinc-200">{name}</p>
-                            <p className="text-xs text-zinc-500">
-                              {sizeKb !== null && `${sizeKb} KB`}
-                              {sizeKb !== null && f.mime ? ' · ' : ''}
-                              {f.mime ?? ''}
-                            </p>
+                          <div className="flex min-w-0 items-center gap-3">
+                            {isImg ? (
+                              thumbSrc ? (
+                                <img src={thumbSrc} alt="" className="h-12 w-12 shrink-0 rounded-md border border-zinc-200 bg-zinc-100 object-cover" />
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => previewFile(f)}
+                                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-zinc-100 text-xs text-zinc-500 hover:bg-zinc-200"
+                                >
+                                  Preview
+                                </button>
+                              )
+                            ) : null}
+                            <div className="min-w-0">
+                              <p className="truncate font-mono text-sm text-zinc-700">{name}</p>
+                              <p className="text-xs text-zinc-500">
+                                {sizeKb !== null && `${sizeKb} KB`}
+                                {sizeKb !== null && f.mime ? ' · ' : ''}
+                                {f.mime ?? ''}
+                              </p>
+                            </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
+                            {(isImg || isTxt) && (
+                              <Button variant="secondary" onClick={() => previewFile(f)}>
+                                Preview
+                              </Button>
+                            )}
                             <a
                               href={url}
                               target="_blank"
                               rel="noreferrer"
-                              className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 hover:bg-zinc-700"
+                              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
                             >
                               Download
                             </a>
@@ -462,11 +622,11 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                           </div>
                         </div>
                         {signed && (
-                          <div className="rounded-md border border-zinc-800 bg-zinc-950 p-2">
-                            <p className="text-xs text-zinc-400">
+                          <div className="rounded-md border border-zinc-200 bg-zinc-50 p-2">
+                            <p className="text-xs text-zinc-500">
                               Signed URL (expires {new Date(signed.expires_at).toLocaleString()}):
                             </p>
-                            <a href={`${API_URL}${signed.signed_url}`} target="_blank" rel="noreferrer" className="break-all font-mono text-xs text-emerald-300">
+                            <a href={`${API_URL}${signed.signed_url}`} target="_blank" rel="noreferrer" className="break-all font-mono text-xs text-violet-600">
                               {signed.signed_url}
                             </a>
                           </div>
@@ -476,31 +636,27 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                   })}
                 </ul>
               )}
-              <p className="mt-4 text-xs leading-relaxed text-zinc-500">
-                Private buckets require the project API key (or a user JWT) on download; the link
-                above works directly for public buckets. Files live on the server disk under
-                STORAGE_DIR — on free hosting tiers that disk is ephemeral (see README, Storage
-                persistence).
+              <p className="mt-4 text-xs text-zinc-500">
+                Private buckets need the project API key to download.
               </p>
             </Card>
 
-            <Card>
-              <h2 className="mb-3 text-sm font-semibold text-zinc-100">
+            <Card className="border-zinc-200 bg-white shadow-sm">
+              <h2 className="mb-3 text-sm font-semibold text-zinc-900">
                 Storage policies for <span className="font-mono">{selected}</span>
               </h2>
               <ErrorBox error={policiesError} />
               {policies.length === 0 ? (
-                <p className="text-sm text-zinc-400">
-                  No policies yet — the bucket default applies (public buckets are readable by
-                  anyone, private buckets require a project key or user JWT).
+                <p className="text-sm text-zinc-500">
+                  No policies yet — the bucket default applies.
                 </p>
               ) : (
-                <ul className="mb-3 divide-y divide-zinc-800">
+                <ul className="mb-3 divide-y divide-zinc-100">
                   {policies.map((p) => (
                     <li key={p.id} className="flex items-center justify-between gap-3 py-2">
-                      <p className="font-mono text-sm text-zinc-200">
+                      <p className="font-mono text-sm text-zinc-700">
                         {p.role}
-                        <span className="ml-2 text-xs text-zinc-400">
+                        <span className="ml-2 text-xs text-zinc-500">
                           read: {p.can_read ? 'allow' : 'deny'} · write: {p.can_write ? 'allow' : 'deny'}
                         </span>
                       </p>
@@ -518,17 +674,17 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                     id="policy-role"
                     value={policyRole}
                     onChange={(e) => setPolicyRole(e.target.value as 'anon' | 'authenticated')}
-                    className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100"
+                    className="rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900"
                   >
                     <option value="anon">anon</option>
                     <option value="authenticated">authenticated</option>
                   </select>
                 </div>
-                <label className="flex items-center gap-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 text-sm text-zinc-700">
                   <input type="checkbox" checked={policyRead} onChange={(e) => setPolicyRead(e.target.checked)} />
                   Can read
                 </label>
-                <label className="flex items-center gap-2 text-sm text-zinc-300">
+                <label className="flex items-center gap-2 text-sm text-zinc-700">
                   <input type="checkbox" checked={policyWrite} onChange={(e) => setPolicyWrite(e.target.checked)} />
                   Can write
                 </label>
@@ -536,10 +692,8 @@ export default function StorageTab({ ref, apiKey }: { ref: string; apiKey: strin
                   {savingPolicy ? 'Saving…' : 'Save policy'}
                 </Button>
               </form>
-              <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-                A policy overrides the bucket default for that role: deny read blocks even public
-                downloads for that role, allow read opens a private bucket to that role. The
-                project API key and console JWT always bypass policies.
+              <p className="mt-3 text-xs text-zinc-500">
+                A policy overrides the bucket default for that role.
               </p>
             </Card>
           </div>

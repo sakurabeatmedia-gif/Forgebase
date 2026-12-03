@@ -4,9 +4,20 @@
 // presence state all arrive live on the same socket.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, API_URL, type TableDef } from '../../lib/api';
+import { api, API_URL, getFreshConsoleToken, type TableDef } from '../../lib/api';
 import { Button, Card, CodeBlock, CodeEditor, ErrorBox, Input, Select, labelCls } from '../../components/ui';
 import type { ProjectPageProps } from './ProjectLayout';
+
+// Light theme: the shared ui.tsx primitives are dark and owned elsewhere, so
+// this page overrides them per element (Tailwind v4 `!` wins over the base
+// classes). CodeBlock/CodeEditor stay dark on purpose.
+const cardCls = 'rounded-xl! border-zinc-200! bg-white! shadow-sm';
+const inputLight =
+  'bg-white! border-zinc-300! text-zinc-900! placeholder-zinc-400! focus:border-violet-500! focus:ring-violet-500!';
+const btnPrimaryLight = 'bg-violet-600! hover:bg-violet-700!';
+const btnSecondaryLight = 'bg-white! border-zinc-300! text-zinc-700! hover:bg-zinc-50!';
+const btnGhostLight = 'text-zinc-600! hover:bg-zinc-100!';
+const lblCls = `${labelCls} text-zinc-500!`;
 
 interface ChangeEvent {
   type: string;
@@ -34,12 +45,18 @@ function wsUrl(): string {
 export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
   const [tables, setTables] = useState<TableDef[]>([]);
   const [table, setTable] = useState('');
+  const [tablesLoading, setTablesLoading] = useState(true);
+  const [tablesError, setTablesError] = useState<string | null>(null);
+  const [tablesRetryCount, setTablesRetryCount] = useState(0);
   const [status, setStatus] = useState<'disconnected' | 'connecting' | 'connected' | 'subscribed'>(
     'disconnected',
   );
   const [events, setEvents] = useState<ChangeEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  // Console JWT used for this socket (subscribe + join/broadcast/track).
+  // Fetched fresh at every connect, so a reconnect always re-auths.
+  const socketTokenRef = useRef<string | null>(null);
   // Broadcast + Presence state (same socket as the change feed).
   const [channel, setChannel] = useState('lobby');
   const [joinedChannel, setJoinedChannel] = useState<string | null>(null);
@@ -49,13 +66,26 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
   const [presence, setPresence] = useState<Record<string, Record<string, unknown>>>({});
   const [bcLog, setBcLog] = useState<BroadcastMsg[]>([]);
 
+  // Load the table list with one automatic retry (a failed first fetch
+  // used to swallow the error silently and leave the dropdown stuck on
+  // "No tables yet" with Connect disabled). Manual Retry is always shown
+  // on failure too.
+  const loadTables = useCallback(async () => {
+    setTablesLoading(true);
+    setTablesError(null);
+    try {
+      const list = await api<TableDef[]>(`/api/v1/${project.ref}/tables`);
+      setTables(list);
+      if (list.length > 0) setTable((prev) => prev || list[0].name);
+    } catch (err) {
+      setTablesError(err instanceof Error ? err.message : 'Failed to load tables');
+    } finally {
+      setTablesLoading(false);
+    }
+  }, [project.ref]);
+
   useEffect(() => {
-    api<TableDef[]>(`/api/v1/${project.ref}/tables`)
-      .then((list) => {
-        setTables(list);
-        if (list.length > 0) setTable(list[0].name);
-      })
-      .catch(() => undefined);
+    loadTables();
     return () => {
       wsRef.current?.close();
       wsRef.current = null;
@@ -63,9 +93,20 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.ref]);
 
+  // One automatic retry ~2s after a failed first load.
+  useEffect(() => {
+    if (!tablesError || tablesRetryCount > 0) return;
+    const t = setTimeout(() => {
+      setTablesRetryCount(1);
+      void loadTables();
+    }, 2000);
+    return () => clearTimeout(t);
+  }, [tablesError, tablesRetryCount, loadTables]);
+
   const disconnect = useCallback(() => {
     wsRef.current?.close();
     wsRef.current = null;
+    socketTokenRef.current = null;
     setStatus('disconnected');
     setJoinedChannel(null);
   }, []);
@@ -82,10 +123,11 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
 
   function joinChannel() {
     if (!channel.trim()) return;
-    // The project API key (when pasted in API Docs) is sent as the token,
-    // so private:* channels can be joined from here; public channels work
-    // without it too.
-    if (sendJson({ type: 'join', project: project.ref, channel: channel.trim(), token: apiKey ?? undefined })) {
+    // The same fresh console JWT used for subscribe is sent as the
+    // token, so private:* channels can be joined from here; public
+    // channels work without it too. The project API key is NOT used
+    // for WebSocket auth — it stays a REST credential.
+    if (sendJson({ type: 'join', project: project.ref, channel: channel.trim(), token: socketTokenRef.current ?? undefined })) {
       setJoinedChannel(channel.trim());
     }
   }
@@ -129,9 +171,20 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
     sendJson({ type: 'track', project: project.ref, channel: joinedChannel, state });
   }
 
-  function connect() {
+  async function connect() {
     if (!table) return;
     setError(null);
+    // Never subscribe with a stale token: fetch a fresh console JWT
+    // first (auto-refreshes when <60s remain). Null means the session
+    // is really dead — ask for re-login instead of subscribing anon
+    // and getting an RLS rejection from the backend.
+    const token = await getFreshConsoleToken();
+    if (!token) {
+      setError('Sesi login berakhir — silakan login ulang');
+      setStatus('disconnected');
+      return;
+    }
+    socketTokenRef.current = token;
     setStatus('connecting');
     let ws: WebSocket;
     try {
@@ -144,7 +197,17 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
     wsRef.current = ws;
     ws.onopen = () => {
       setStatus('connected');
-      ws.send(JSON.stringify({ type: 'subscribe', project: project.ref, table }));
+      // The backend maps the console JWT to role "service", which
+      // bypasses the RLS policy check. Without a token the socket is
+      // "anon" and the subscription is rejected.
+      ws.send(
+        JSON.stringify({
+          type: 'subscribe',
+          project: project.ref,
+          table,
+          token,
+        }),
+      );
     };
     ws.onmessage = (ev) => {
       try {
@@ -177,6 +240,12 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
         }
         if (msg.type === 'error') {
           setError(`Server: ${(msg as unknown as { error?: string }).error ?? 'unknown error'}`);
+          // A rejected subscription must never look connected: drop back
+          // to disconnected so the user can retry instead of waiting on
+          // "Connected — waiting for subscription confirmation…".
+          setStatus('disconnected');
+          ws.close();
+          return;
         }
       } catch {
         setError('Received a message that was not valid JSON.');
@@ -205,45 +274,59 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
 
   return (
     <div className="space-y-6">
-      <Card>
-        <h2 className="mb-1 text-sm font-semibold text-zinc-100">Live change feed</h2>
+      <Card className={cardCls}>
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900">Live change feed</h2>
         <p className="mb-4 text-xs leading-relaxed text-zinc-500">
-          Connects to <code className="font-mono">{wsUrl()}</code> and subscribes to one table.
-          Every INSERT, UPDATE and DELETE on that table appears below as it happens. Tip: open
-          the Table Editor in another tab, insert a row, and watch the event arrive here.
+          Subscribe to one table — INSERT, UPDATE and DELETE appear below as they happen.
         </p>
         <div className="flex flex-wrap items-end gap-2">
           <div>
-            <label className={labelCls} htmlFor="rt-table">Table</label>
+            <label className={lblCls} htmlFor="rt-table">Table</label>
             <Select
               id="rt-table"
               value={table}
               onChange={(e) => setTable(e.target.value)}
-              disabled={status !== 'disconnected'}
-            >
-              {tables.length === 0 && <option value="">No tables yet</option>}
+              disabled={status !== 'disconnected' || tablesLoading}
+             className={inputLight}>
+              {tablesLoading && <option value="">Loading tables…</option>}
+              {!tablesLoading && tables.length === 0 && <option value="">No tables yet</option>}
               {tables.map((t) => (
                 <option key={t.name} value={t.name}>
                   {t.name}
                 </option>
               ))}
             </Select>
+            {tablesError && (
+              <p className="mt-1 max-w-60 text-xs text-red-600">
+                Couldn&apos;t load tables: {tablesError}{' '}
+                <button
+                  type="button"
+                  className="font-medium underline hover:text-red-500"
+                  onClick={() => {
+                    setTablesRetryCount(0);
+                    void loadTables();
+                  }}
+                >
+                  Retry
+                </button>
+              </p>
+            )}
           </div>
           {status === 'disconnected' ? (
-            <Button onClick={connect} disabled={!table}>
+            <Button onClick={connect} disabled={!table} className={btnPrimaryLight}>
               Connect &amp; subscribe
             </Button>
           ) : (
-            <Button variant="secondary" onClick={disconnect}>
+            <Button variant="secondary" onClick={disconnect} className={btnSecondaryLight}>
               Disconnect
             </Button>
           )}
-          <Button variant="ghost" onClick={() => setEvents([])} disabled={events.length === 0}>
+          <Button variant="ghost" onClick={() => setEvents([])} disabled={events.length === 0} className={btnGhostLight}>
             Clear feed
           </Button>
           <span
             className={`pb-2 text-xs ${
-              status === 'subscribed' ? 'text-emerald-300' : 'text-zinc-400'
+              status === 'subscribed' ? 'text-violet-600' : 'text-zinc-500'
             }`}
           >
             {statusLabel}
@@ -251,72 +334,67 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
         </div>
         <ErrorBox error={error} />
         {!apiKey && (
-          <p className="mt-3 text-xs text-amber-300">
-            Note: the WebSocket itself needs no key, but inserting a test row from the Table
-            Editor needs the project API key (see API Docs).
+          <p className="mt-3 text-xs text-amber-700">
+            Inserting a test row needs the project API key (API Docs tab).
           </p>
         )}
       </Card>
 
-      <Card>
-        <h2 className="mb-1 text-sm font-semibold text-zinc-100">Broadcast &amp; Presence</h2>
+      <Card className={cardCls}>
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900">Broadcast &amp; Presence</h2>
         <p className="mb-4 text-xs leading-relaxed text-zinc-500">
-          Join a room on the same socket, send low-latency messages to the other members, and track
-          who is online. Channels named <code className="font-mono">private:*</code> require an
-          authenticated token (the project API key is sent automatically when pasted in API Docs).
-          Database changes also arrive here as broadcasts on channel{' '}
-          <code className="font-mono">db:&lt;table&gt;</code> — join that channel to watch a table
-          without subscribing to it above.
+          Join a channel, send broadcast messages, track who is online. Channels{' '}
+          <code className="font-mono">private:*</code> need the project API key.
         </p>
         <div className="flex flex-wrap items-end gap-2">
           <div>
-            <label className={labelCls} htmlFor="rt-channel">Channel</label>
+            <label className={lblCls} htmlFor="rt-channel">Channel</label>
             <Input
               id="rt-channel"
               value={channel}
               onChange={(e) => setChannel(e.target.value)}
               placeholder="lobby"
               disabled={status === 'disconnected' || joinedChannel !== null}
-            />
+             className={inputLight} />
           </div>
           {joinedChannel ? (
-            <Button variant="secondary" onClick={leaveChannel}>
+            <Button variant="secondary" onClick={leaveChannel} className={btnSecondaryLight}>
               Leave {joinedChannel}
             </Button>
           ) : (
-            <Button onClick={joinChannel} disabled={status === 'disconnected' || !channel.trim()}>
+            <Button onClick={joinChannel} disabled={status === 'disconnected' || !channel.trim()} className={btnPrimaryLight}>
               Join channel
             </Button>
           )}
-          <span className="pb-2 text-xs text-zinc-400">
+          <span className="pb-2 text-xs text-zinc-500">
             {joinedChannel ? `In channel ${joinedChannel}` : 'Not in a channel — connect above first.'}
           </span>
         </div>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <div className="space-y-3">
             <div>
-              <label className={labelCls} htmlFor="rt-bc-event">Broadcast event</label>
-              <Input id="rt-bc-event" value={bcEvent} onChange={(e) => setBcEvent(e.target.value)} placeholder="message" />
+              <label className={lblCls} htmlFor="rt-bc-event">Broadcast event</label>
+              <Input id="rt-bc-event" value={bcEvent} onChange={(e) => setBcEvent(e.target.value)} placeholder="message"  className={inputLight} />
             </div>
             <div>
-              <label className={labelCls} htmlFor="rt-bc-payload">Broadcast payload (JSON)</label>
+              <label className={lblCls} htmlFor="rt-bc-payload">Broadcast payload (JSON)</label>
               <CodeEditor id="rt-bc-payload" rows={3} lang="json" value={bcPayload} onChange={setBcPayload} />
             </div>
-            <Button variant="secondary" onClick={sendBroadcast} disabled={!joinedChannel}>
+            <Button variant="secondary" onClick={sendBroadcast} disabled={!joinedChannel} className={btnSecondaryLight}>
               Send broadcast
             </Button>
             <div>
-              <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 Broadcasts received ({bcLog.length})
               </h3>
               {bcLog.length === 0 ? (
-                <p className="text-xs text-zinc-500">No broadcasts yet — open this page in a second tab, join the same channel, and send one.</p>
+                <p className="text-xs text-zinc-500">No broadcasts yet.</p>
               ) : (
                 <ul className="space-y-2">
                   {bcLog.map((b, i) => (
-                    <li key={`${b.receivedAt}-${i}`} className="rounded-md border border-zinc-800 bg-zinc-950 p-2">
-                      <div className="text-xs text-zinc-400">
-                        <span className="font-mono text-emerald-300">{b.event}</span> from{' '}
+                    <li key={`${b.receivedAt}-${i}`} className="rounded-md border border-zinc-200 bg-zinc-50 p-2">
+                      <div className="text-xs text-zinc-500">
+                        <span className="font-mono text-violet-600">{b.event}</span> from{' '}
                         <span className="font-mono">{b.from}</span>{' '}
                         <span className="text-zinc-500">{b.receivedAt}</span>
                       </div>
@@ -329,23 +407,23 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
           </div>
           <div className="space-y-3">
             <div>
-              <label className={labelCls} htmlFor="rt-track">My presence state (JSON)</label>
+              <label className={lblCls} htmlFor="rt-track">My presence state (JSON)</label>
               <CodeEditor id="rt-track" rows={3} lang="json" value={trackState} onChange={setTrackState} />
             </div>
-            <Button variant="secondary" onClick={trackPresence} disabled={!joinedChannel}>
+            <Button variant="secondary" onClick={trackPresence} disabled={!joinedChannel} className={btnSecondaryLight}>
               Track my presence
             </Button>
             <div>
-              <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 Who is here ({Object.keys(presence).length})
               </h3>
               {Object.keys(presence).length === 0 ? (
-                <p className="text-xs text-zinc-500">Nobody is tracking presence in this channel yet.</p>
+                <p className="text-xs text-zinc-500">Nobody here yet.</p>
               ) : (
                 <ul className="space-y-2">
                   {Object.entries(presence).map(([clientId, state]) => (
-                    <li key={clientId} className="rounded-md border border-zinc-800 bg-zinc-950 p-2">
-                      <div className="mb-1 font-mono text-xs text-emerald-300">{clientId}</div>
+                    <li key={clientId} className="rounded-md border border-zinc-200 bg-zinc-50 p-2">
+                      <div className="mb-1 font-mono text-xs text-violet-600">{clientId}</div>
                       <CodeBlock code={JSON.stringify(state, null, 2)} lang="json" />
                     </li>
                   ))}
@@ -356,33 +434,33 @@ export default function RealtimePage({ project, apiKey }: ProjectPageProps) {
         </div>
       </Card>
 
-      <Card>
-        <h2 className="mb-3 text-sm font-semibold text-zinc-100">
+      <Card className={cardCls}>
+        <h2 className="mb-3 text-sm font-semibold text-zinc-900">
           Events <span className="ml-1 text-xs font-normal text-zinc-500">{events.length} shown (newest first, max 100)</span>
         </h2>
         {events.length === 0 ? (
-          <p className="text-sm text-zinc-400">
+          <p className="text-sm text-zinc-500">
             {status === 'subscribed'
-              ? 'Listening — no changes yet. Insert, update or delete a row in this table to see an event.'
+              ? 'Listening — no changes yet.'
               : 'Not connected yet.'}
           </p>
         ) : (
           <ul className="space-y-3">
             {events.map((e, i) => (
-              <li key={`${e.receivedAt}-${i}`} className="rounded-md border border-zinc-800 bg-zinc-950 p-3">
+              <li key={`${e.receivedAt}-${i}`} className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
                 <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
                   <span
                     className={`rounded-full px-2 py-0.5 font-medium ${
                       e.event === 'INSERT'
-                        ? 'bg-emerald-950 text-emerald-300'
+                        ? 'bg-emerald-100 text-emerald-700'
                         : e.event === 'DELETE'
-                          ? 'bg-red-950 text-red-300'
-                          : 'bg-amber-950 text-amber-300'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-700'
                     }`}
                   >
                     {e.event}
                   </span>
-                  <span className="font-mono text-zinc-400">{e.table}</span>
+                  <span className="font-mono text-zinc-500">{e.table}</span>
                   <span className="text-zinc-500">{e.receivedAt}</span>
                   {e.truncated && <span className="text-zinc-500">(payload truncated — row too large)</span>}
                 </div>

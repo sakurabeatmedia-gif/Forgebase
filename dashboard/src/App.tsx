@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Login from './pages/Login';
 import Home from './pages/Home';
 import Projects from './pages/Projects';
 import AuditLogs from './pages/AuditLogs';
 import Settings from './pages/Settings';
 import Organizations from './pages/Organizations';
+import Faq from './pages/Faq';
 import ProjectLayout from './pages/project/ProjectLayout';
 import ProjectOverview from './pages/project/ProjectOverview';
 import TablesTab from './pages/project/TablesTab';
@@ -28,12 +29,19 @@ import AdvisorsPage from './pages/project/AdvisorsPage';
 import BackupsPage from './pages/project/BackupsPage';
 import LogsPage from './pages/project/LogsPage';
 import { Shell } from './components/layout';
-import { clearConsoleSession, getConsoleToken } from './lib/api';
+import { clearConsoleSession, getConsoleToken, startConsoleTokenWatchdog } from './lib/api';
 import { useHashRoute } from './lib/router';
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean>(() => getConsoleToken() !== null);
   const route = useHashRoute();
+
+  // On reload the stored session is still valid: restart the proactive
+  // token refresh so the JWT never expires while the tab stays open
+  // (login itself starts it via setConsoleSession).
+  useEffect(() => {
+    if (getConsoleToken()) startConsoleTokenWatchdog();
+  }, []);
 
   function logout() {
     clearConsoleSession();
@@ -123,13 +131,13 @@ export default function App() {
   switch (route.name) {
     case 'projects':
       return (
-        <Shell route={route} title="Projects" subtitle="Each project gets its own Postgres schema, API key and anon key." onLogout={logout}>
+        <Shell route={route} title="Projects" onLogout={logout}>
           <Projects />
         </Shell>
       );
     case 'organizations':
       return (
-        <Shell route={route} title="Organizations" subtitle="Share projects with other users, with roles." onLogout={logout}>
+        <Shell route={route} title="Organizations" subtitle="Share projects with other users." onLogout={logout}>
           <Organizations />
         </Shell>
       );
@@ -141,14 +149,20 @@ export default function App() {
       );
     case 'settings':
       return (
-        <Shell route={route} title="Settings" subtitle="Your account, server health and environment." onLogout={logout}>
+        <Shell route={route} title="Settings" subtitle="Account, server health, environment." onLogout={logout}>
           <Settings />
+        </Shell>
+      );
+    case 'faq':
+      return (
+        <Shell route={route} title="FAQ" onLogout={logout}>
+          <Faq />
         </Shell>
       );
     case 'home':
     default:
       return (
-        <Shell route={route} title="Home" subtitle="Your ForgeBase instance at a glance." onLogout={logout}>
+        <Shell route={route} title="Home" onLogout={logout}>
           <Home />
         </Shell>
       );

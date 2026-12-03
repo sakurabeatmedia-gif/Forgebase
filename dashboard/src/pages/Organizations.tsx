@@ -1,6 +1,4 @@
-// Organizations (6.12) + team management (6.11): group projects under
-// an organization, add existing users as members with a role
-// (owner / admin / viewer), move projects in and out.
+// Organizations: group projects, add members with a role, move projects in and out.
 
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -188,14 +186,9 @@ export default function Organizations() {
   return (
     <div className="space-y-6">
       <Card>
-        <h2 className="mb-1 text-sm font-semibold text-zinc-100">Organizations</h2>
-        <p className="mb-3 text-xs leading-relaxed text-zinc-500">
-          Group projects under an organization and share them with other users. Roles:{' '}
-          <strong className="text-zinc-300">owner</strong> (everything, including member
-          management), <strong className="text-zinc-300">admin</strong> (full project access,
-          no member management), <strong className="text-zinc-300">viewer</strong> (read-only —
-          any write is rejected with 403). A project with no organization behaves as before:
-          owned by one user only.
+        <h2 className="mb-1 text-sm font-semibold text-zinc-900">Organizations</h2>
+        <p className="mb-3 text-xs text-zinc-500">
+          Roles: owner (everything), admin (full project access), viewer (read-only).
         </p>
         <div className="mb-3 flex flex-wrap items-end gap-2">
           <div>
@@ -210,7 +203,7 @@ export default function Organizations() {
         {loading ? (
           <Spinner label="Loading organizations…" />
         ) : orgs.length === 0 ? (
-          <p className="text-sm text-zinc-400">No organizations yet — create one above.</p>
+          <p className="text-sm text-zinc-500">No organizations yet — create one above.</p>
         ) : (
           <ul className="space-y-2">
             {orgs.map((o) => (
@@ -219,12 +212,12 @@ export default function Organizations() {
                   type="button"
                   onClick={() => setSelectedId(selectedId === o.id ? null : o.id)}
                   className={`block w-full rounded-md border px-3 py-2 text-left text-sm ${
-                    selectedId === o.id ? 'border-emerald-700 bg-emerald-950/40' : 'border-zinc-800 hover:bg-zinc-900'
+                    selectedId === o.id ? 'border-violet-300 bg-violet-50' : 'border-zinc-200 hover:bg-zinc-50'
                   }`}
                 >
-                  <span className="font-medium text-zinc-100">{o.name}</span>{' '}
+                  <span className="font-medium text-zinc-900">{o.name}</span>{' '}
                   <code className="font-mono text-xs text-zinc-500">{o.slug}</code>
-                  <span className="ml-2 rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
+                  <span className="ml-2 rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600">
                     your role: {o.role}
                   </span>
                   <span className="ml-2 text-xs text-zinc-500">
@@ -243,22 +236,22 @@ export default function Organizations() {
             <Spinner label="Loading organization…" />
           ) : detail ? (
             <>
-              <h2 className="mb-1 text-sm font-semibold text-zinc-100">
+              <h2 className="mb-1 text-sm font-semibold text-zinc-900">
                 {detail.name}{' '}
                 <code className="font-mono text-xs text-zinc-500">{detail.slug}</code>
               </h2>
               <p className="mb-4 text-xs text-zinc-500">
-                Your role: <strong className="text-zinc-300">{myRole ?? '—'}</strong>
+                Your role: <strong className="text-zinc-600">{myRole ?? '—'}</strong>
                 {myRole !== 'owner' && ' — only the owner can manage members.'}
               </p>
               <ErrorBox error={detailError} />
 
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">Members</h3>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Members</h3>
               <ul className="mb-4 space-y-2">
                 {detail.members.map((m) => (
-                  <li key={m.console_user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
+                  <li key={m.console_user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
                     <span>
-                      <span className="text-zinc-100">{m.email}</span>
+                      <span className="text-zinc-900">{m.email}</span>
                       {m.email === email && <span className="ml-2 text-xs text-zinc-500">(you)</span>}
                       <span className="ml-2 text-xs text-zinc-500">
                         joined {m.created_at ? new Date(m.created_at).toLocaleDateString() : '—'}
@@ -280,7 +273,7 @@ export default function Organizations() {
                           </Button>
                         </>
                       ) : (
-                        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">{m.role}</span>
+                        <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs text-zinc-600">{m.role}</span>
                       )}
                     </span>
                   </li>
@@ -305,14 +298,14 @@ export default function Organizations() {
                 </div>
               )}
 
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-400">Projects in this organization</h3>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Projects in this organization</h3>
               {detail.projects.length === 0 ? (
-                <p className="mb-4 text-sm text-zinc-400">No projects in this organization yet.</p>
+                <p className="mb-4 text-sm text-zinc-500">No projects in this organization yet.</p>
               ) : (
                 <ul className="mb-4 space-y-2">
                   {detail.projects.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm">
-                      <a href={`#/project/${encodeURIComponent(p.ref)}/overview`} className="text-emerald-300 hover:underline">
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 px-3 py-2 text-sm">
+                      <a href={`#/project/${encodeURIComponent(p.ref)}/overview`} className="text-violet-600 hover:underline">
                         {p.name} <code className="font-mono text-xs text-zinc-500">{p.ref}</code>
                       </a>
                       {myRole === 'owner' && (
@@ -347,7 +340,7 @@ export default function Organizations() {
                 </div>
               )}
               {myRole === 'owner' && (
-                <div className="mt-6 border-t border-zinc-800 pt-4">
+                <div className="mt-6 border-t border-zinc-200 pt-4">
                   <Button variant="danger" onClick={deleteOrg}>
                     Delete organization
                   </Button>

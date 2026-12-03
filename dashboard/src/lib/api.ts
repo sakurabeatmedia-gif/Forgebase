@@ -4,7 +4,19 @@
 // dev, or the live URL in production. Set VITE_API_URL only when the
 // API lives on a different origin.
 
+// Runtime override: config.js (satu baris, disuntik ke dist/index.html
+// sebagai langkah build) boleh mengubah API tanpa rebuild. VITE_API_URL
+// build-time tetap dipakai sebagai fallback bila config.js tidak ada.
+declare global {
+  interface Window {
+    __FORGEBASE_API__?: string;
+  }
+}
+
 export const API_URL =
+  (typeof window !== 'undefined' && window.__FORGEBASE_API__
+    ? window.__FORGEBASE_API__.replace(/\/$/, '')
+    : '') ||
   (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ||
   '';
 
@@ -37,11 +49,103 @@ export function setConsoleSession(
   localStorage.setItem(CONSOLE_TOKEN_KEY, token);
   if (refreshToken) localStorage.setItem(CONSOLE_REFRESH_KEY, refreshToken);
   localStorage.setItem(CONSOLE_EMAIL_KEY, email);
+  // A fresh login (re)starts the proactive refresh watchdog.
+  startConsoleTokenWatchdog();
 }
 export function clearConsoleSession() {
   localStorage.removeItem(CONSOLE_TOKEN_KEY);
   localStorage.removeItem(CONSOLE_REFRESH_KEY);
   localStorage.removeItem(CONSOLE_EMAIL_KEY);
+  stopConsoleTokenWatchdog();
+}
+
+// ---- Console token lifecycle (round 3) ----
+// Console JWT lives 15 minutes (backend auth.ts signConsoleToken),
+// refresh token 7 days with rotation on every refresh. Before this
+// change every WebSocket subscribe read the raw stored token, so a tab
+// open >15 min silently became "anon" and the backend rejected the
+// subscription (RLS). REST already refreshed on 401; WebSocket never
+// did. Fix, console-side only (backend untouched, JWT stays 15 min):
+//  1. getFreshConsoleToken(): every WebSocket caller asks for a fresh
+//     token; refreshes when <60s remain, returns null only when the
+//     session is really dead — then the UI asks for re-login, as a
+//     last resort, not a routine event.
+//  2. One deduped in-flight refresh: refresh rotates the refresh
+//     token, so two parallel refreshes would make one of them fail
+//     with a stale token. All callers (REST 401-retry, WebSocket,
+//     watchdog) share the same promise.
+//  3. Proactive watchdog: while a session exists, every 60s check the
+//     remaining lifetime and refresh when <5 min remain — so during
+//     normal use the token never expires at all. Started on login and
+//     on app boot (App.tsx), stopped on logout.
+
+function decodeConsoleTokenExp(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const json = JSON.parse(
+      atob(payload.replace(/-/g, '+').replace(/_/g, '/')),
+    ) as { exp?: unknown };
+    return typeof json.exp === 'number' ? json.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Milliseconds until the stored console JWT expires; null when there is no usable token. */
+export function getConsoleTokenRemainingMs(): number | null {
+  const token = getConsoleToken();
+  if (!token) return null;
+  const exp = decodeConsoleTokenExp(token);
+  if (exp === null) return null;
+  return exp * 1000 - Date.now();
+}
+
+/**
+ * A console JWT that is guaranteed fresh for at least the next minute:
+ * refreshes via POST /auth/refresh when expired or <60s remain.
+ * Returns null only when there is no session or the refresh failed
+ * (refresh token expired/revoked) — callers must then ask for re-login.
+ */
+export async function getFreshConsoleToken(): Promise<string | null> {
+  const token = getConsoleToken();
+  if (!token) return null;
+  const remaining = getConsoleTokenRemainingMs();
+  // Undecodable token: treat as expired — try a refresh, else give up.
+  if (remaining === null || remaining < 60_000) {
+    const ok = await refreshConsoleSession();
+    if (!ok) return null;
+    return getConsoleToken();
+  }
+  return token;
+}
+
+const TOKEN_WATCHDOG_INTERVAL_MS = 60_000;
+const TOKEN_REFRESH_AHEAD_MS = 5 * 60_000;
+let tokenWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startConsoleTokenWatchdog(): void {
+  if (tokenWatchdogTimer !== null) return;
+  if (typeof window === 'undefined') return;
+  tokenWatchdogTimer = setInterval(() => {
+    void (async () => {
+      // No session → nothing to keep alive.
+      if (!getConsoleToken()) return;
+      const remaining = getConsoleTokenRemainingMs();
+      // Undecodable counts as expiring: try a refresh; a failed refresh
+      // just leaves the stored token in place for the callers to handle.
+      if (remaining === null || remaining < TOKEN_REFRESH_AHEAD_MS) {
+        await refreshConsoleSession();
+      }
+    })();
+  }, TOKEN_WATCHDOG_INTERVAL_MS);
+}
+
+export function stopConsoleTokenWatchdog(): void {
+  if (tokenWatchdogTimer !== null) {
+    clearInterval(tokenWatchdogTimer);
+    tokenWatchdogTimer = null;
+  }
 }
 
 export interface StoredProjectKeys {
@@ -126,23 +230,38 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
  * token AND a new refresh token) and retry the request once. Without
  * this the console logged the user out every 15 minutes even though a
  * valid 7-day refresh token existed.
+ *
+ * Deduped: refresh ROTATES the refresh token, so two parallel refreshes
+ * would make the slower one fail with a stale token. Every caller
+ * (REST 401-retry, getFreshConsoleToken, watchdog) shares one
+ * in-flight promise.
  */
+let refreshInFlight: Promise<boolean> | null = null;
+
 async function refreshConsoleSession(): Promise<boolean> {
-  const refreshToken = localStorage.getItem(CONSOLE_REFRESH_KEY);
-  if (!refreshToken) return false;
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const refreshToken = localStorage.getItem(CONSOLE_REFRESH_KEY);
+    if (!refreshToken) return false;
+    try {
+      const res = await fetch(`${API_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { token?: string; refreshToken?: string };
+      if (!data.token) return false;
+      setConsoleSession(data.token, data.refreshToken, getConsoleEmail() ?? '');
+      return true;
+    } catch {
+      return false;
+    }
+  })();
   try {
-    const res = await fetch(`${API_URL}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { token?: string; refreshToken?: string };
-    if (!data.token) return false;
-    setConsoleSession(data.token, data.refreshToken, getConsoleEmail() ?? '');
-    return true;
-  } catch {
-    return false;
+    return await refreshInFlight;
+  } finally {
+    refreshInFlight = null;
   }
 }
 

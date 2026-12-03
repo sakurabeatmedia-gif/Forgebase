@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, setConsoleSession, type ConsoleAuthResponse, API_URL } from '../lib/api';
-import { Button, Card, ErrorBox, Input, labelCls } from '../components/ui';
+import { Button, Card, ErrorBox, Input, labelClsDark } from '../components/ui';
 
 export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -82,8 +82,6 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
     setError(null);
     setLoading(true);
     try {
-      // Public signup, like Supabase: anyone can create an account.
-      // New accounts are regular users, not the instance owner.
       const path = mode === 'login' ? '/auth/login' : '/auth/signup';
       const res = await api<ConsoleAuthResponse>(path, {
         method: 'POST',
@@ -100,12 +98,10 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center px-4">
+    <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 text-zinc-200">
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-emerald-600 text-xl font-bold text-white">
-            F
-          </div>
+          <img src="./logo.png" alt="ForgeBase" className="mx-auto mb-4 h-14" />
           <h1 className="text-2xl font-semibold text-zinc-50">ForgeBase</h1>
           <p className="mt-1 text-sm text-zinc-400">Sign in to your ForgeBase console</p>
           <p className="mt-1 text-xs text-zinc-500">
@@ -113,10 +109,7 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
           </p>
         </div>
 
-        <Card>
-          {/* Google is the main sign-in, like Supabase: a verified Google
-              account is a real identity, while anyone can type any name
-              into an email field. Email + password stays available below. */}
+        <Card tone="dark">
           <Button
             variant="primary"
             className="w-full"
@@ -126,15 +119,6 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
             {googleLoading ? 'Please wait…' : 'Continue with Google'}
           </Button>
           <ErrorBox error={googleError} />
-          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-            Sign in with your Google account — Google verifies the email,
-            and new Google users become regular console users. Needs
-            GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET set on the server
-            (GOOGLE_REDIRECT_URI defaults to this instance's
-            /auth/google/callback URL; see README, Google OAuth). If they
-            are not set, the button shows a clear "not configured" message
-            instead of a fake login.
-          </p>
           <Button
             variant="secondary"
             className="mt-2 w-full"
@@ -148,11 +132,6 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
                 : 'Sign in with GitHub'}
           </Button>
           <ErrorBox error={githubError} />
-          <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-            GitHub sign-in needs GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
-            set on the server (see README). If they are not set, this button
-            is disabled — a login is never faked.
-          </p>
 
           <div className="my-4 flex items-center gap-3 text-xs text-zinc-500">
             <span className="h-px flex-1 bg-zinc-800" />
@@ -183,7 +162,7 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
 
           <form onSubmit={submit} className="space-y-4">
             <div>
-              <label className={labelCls} htmlFor="email">
+              <label className={labelClsDark} htmlFor="email">
                 Email
               </label>
               <Input
@@ -191,13 +170,14 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
                 type="email"
                 required
                 autoComplete="email"
+                tone="dark"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="user@example.com"
               />
             </div>
             <div>
-              <label className={labelCls} htmlFor="password">
+              <label className={labelClsDark} htmlFor="password">
                 Password
               </label>
               <Input
@@ -205,6 +185,7 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
                 type="password"
                 required
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                tone="dark"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -215,17 +196,12 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
               {loading ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Create account'}
             </Button>
           </form>
-          <p className="mt-4 text-xs leading-relaxed text-zinc-500">
-            {mode === 'signup'
-              ? 'Create an account to use this ForgeBase instance (POST /auth/signup, password 12+ characters). New accounts are regular users — they only see and manage their own projects. The instance owner sees every project.'
-              : 'Sign in with your ForgeBase account (POST /auth/login). The JWT is stored in localStorage and sent as Authorization: Bearer on console requests.'}
-          </p>
           {mode === 'login' && (
-            <p className="mt-2 text-xs leading-relaxed text-zinc-500">
+            <p className="mt-4 text-xs text-zinc-500">
               No account yet?{' '}
               <button
                 type="button"
-                className="font-medium text-emerald-400 underline hover:text-emerald-300"
+                className="font-medium text-violet-400 underline hover:text-violet-300"
                 onClick={() => setMode('signup')}
               >
                 Create an account
