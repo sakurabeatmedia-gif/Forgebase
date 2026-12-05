@@ -1,11 +1,4 @@
 <!doctype html>
-<!-- translate="no" di <html> + meta google notranslate: seluruh dashboard
-     adalah konsol developer berisi kode/SQL — Chrome Translate TIDAK BOLEH
-     memutasi DOM React di mana pun. Mutasi DOM eksternal di dalam subtree
-     React adalah pemicu crash "Failed to execute 'removeChild' on 'Node'"
-     yang terbukti di ronde 4 (REPRO S11D/S11C, video user 2026-12-02:
-     teks editor tampil terjemahan Indonesia). Ini mitigasi, bukan jaminan:
-     pengguna tetap bisa memaksa terjemah manual lewat menu Chrome. -->
 <html lang="en" translate="no">
   <head>
     <meta charset="UTF-8" />
@@ -13,22 +6,13 @@
     <link rel="icon" type="image/png" href="./favicon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ForgeBase — Console</title>
-    <!-- config.js (public/config.js, ikut ter-copy ke dist/) WAJIB dimuat
-         SEBELUM bundle: ini classic script, dieksekusi saat parsing,
-         sedangkan bundle adalah module script (deferred) — jadi
-         window.__FORGEBASE_API__ sudah ter-set saat api.ts dibaca.
-         Tanpa tag ini API_URL jatuh ke fallback kosong dan semua fetch
-         lari same-origin ke GitHub Pages (404 GET / 405 POST). -->
     <script src="./config.js"></script>
-    <script type="module" crossorigin src="./assets/index-cMT7q21U.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-6HSjQAL8.css">
-  </head>
+    <script type="module" crossorigin src="./assets/index-CtOGhzoS.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-vkIZjlyQ.css">
+    </head>
   <body>
     <div id="root"></div>
   </body>
